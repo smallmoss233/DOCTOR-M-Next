@@ -5,7 +5,12 @@
 	"client": [
       "ClientPacketListenerAccessor",
       "ClientPacketListenerMixin",
-      "LevelRendererMixin"
+      "GameRendererAccessor",
+      "LevelRendererMixin",
+      "GameRendererMixin",
+      "LevelRendererAccessor",
+      "CameraAccessor",
+      "ClientLevelAccessor"
     ],
 	"injectors": {
 		"defaultRequire": 1

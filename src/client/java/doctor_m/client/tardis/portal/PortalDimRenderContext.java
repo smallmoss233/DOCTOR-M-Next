@@ -80,7 +80,7 @@ public final class PortalDimRenderContext {
      */
     public static void endFrameAll() {
         for (PortalDimRenderContext ctx : CONTEXTS.values()) {
-            ctx.resourcePool.endFrame(); // VERIFY 方法名
+            ctx.resourcePool.endFrame();
             ctx.fog.endFrame();
         }
     }
@@ -108,7 +108,7 @@ public final class PortalDimRenderContext {
     private ProjectionMatrixBuffer projectionBuffer;
     private int lastWidth = -1, lastHeight = -1;
     private RenderTarget lastTarget;
-    private final LevelExtractor vanillaExtractor;   // ★ 坑 6：过户前的 vanilla 原值，close() 归还
+    private final LevelExtractor vanillaExtractor;
 
     private PortalDimRenderContext(ClientLevel prepared) {
         Minecraft mc = Minecraft.getInstance();
@@ -122,13 +122,13 @@ public final class PortalDimRenderContext {
                 mc.getTextureManager(),
                 mc.getAtlasManager(),
                 mc.getShaderManager(),
-                mc.gameRenderer, 320, 240); // 占位，首次 render 按 FBO 尺寸 resize
+                mc.gameRenderer, 320, 240);
         // 探针 H 的 catch：构造器烤进来的是共享 state，立刻换成独立的
         ((LevelRendererAccessor) this.levelRenderer).doctor_m$setLevelRenderState(this.renderState);
         // ---- cam2：先建——invalidateCompiledGeometry 需要相机做初始 reposition ----
         this.camera = new Camera();
         this.camera.setLevel(prepared);
-        this.camera.setEntity(mc.player); // entity 不能 null（tickRateManager NPE）
+        this.camera.setEntity(mc.player);
         ((CameraAccessor) this.camera).doctor_m$setInitialized(true);
         // ---- ViewArea / SectionRenderDispatcher 的生命周期入口（26.3 无 setLevel/allChanged）----
         this.levelRenderer.invalidateCompiledGeometry(prepared, mc.options, this.camera, mc.getBlockColors());
@@ -137,11 +137,8 @@ public final class PortalDimRenderContext {
         this.extractor.setLevel(prepared);
         this.extractor.allChanged();
         this.fog = new FogRenderer();
-        this.resourcePool = new CrossFrameResourcePool(2); // VERIFY 构造器
+        this.resourcePool = new CrossFrameResourcePool(2);
         // ---- 坑 6：脏标记路由过户（★ 可逆化）----
-        // prepared level 会被 STP 提升为 mc.level；提升后若 vanilla 主渲染的脏标记
-        // 路由仍打在我们 extractor2 上 → section 全灌 state2 → state1 零 section
-        // → 主视角只剩天空（本次实锤症状）。先存原值，close() 归还。
         this.vanillaExtractor = ((ClientLevelAccessor) prepared).doctor_m$getLevelExtractor();
         ((ClientLevelAccessor) prepared).doctor_m$setLevelExtractor(this.extractor);
     }
@@ -170,18 +167,12 @@ public final class PortalDimRenderContext {
         camAcc.doctor_m$setPosition(portalCam.position.x, portalCam.position.y, portalCam.position.z);
         camAcc.doctor_m$setRotation(yRot, xRot);
         camAcc.doctor_m$setDepthFar(mainCamera.depthFar);
-        this.camera.tick(); // 源码实锤 public：attributeProbe.tick(level, position) + fov 平滑
+        this.camera.tick();
         Projection projection = camAcc.doctor_m$getProjection();
         projection.setupPerspective(0.05F, mainCamera.depthFar,
                 mc.options.fov().get().floatValue(), width, height);
 
         // ---- 1.5 剔除锥：extract 【前】。源码实锤链路：
-        //      extractRenderState 首行 cameraState.cullFrustum.set(this.cullFrustum)；
-        //      cam2 构造器里它是 Frustum(identity, identity)，没人算 → 全剔 → 只剩天空。
-        //      viewRot 走 public 的 getViewRotationMatrix：rotation().conjugate() 的缓存，
-        //      dirty 位刚被 setRotation 置上，这里正好重算——vanilla 喂给自己剔除的同一块矩阵。
-        //      投影直接用 oblique 的 frustumProj：cs.projectionMatrix 稍后就是它，
-        //      剔除体积 ≡ 渲染体积，零漏剔零过剔（vanilla 自己也是剔除投影≠渲染投影的先例）。----
         Matrix4f viewRot = this.camera.getViewRotationMatrix(new Matrix4f());
         Frustum cull = new Frustum(viewRot, frustum.projectionMatrix);
         cull.prepare(portalCam.position.x, portalCam.position.y, portalCam.position.z);
@@ -206,7 +197,7 @@ public final class PortalDimRenderContext {
         if (dayTime < 0) dayTime = this.level.getGameTime();
         ((GameRendererAccessor) mc.gameRenderer).doctor_m$getGlobalSettingsUniform().update(
                 width, height,
-                0.75D,   // glint 强度：TODO 照抄 GameRenderer.render 实参，纯装饰
+                0.75D,
                 dayTime, partialTick,
                 0, portalCam.position, false);
         if (this.projectionBuffer == null) {
@@ -222,15 +213,14 @@ public final class PortalDimRenderContext {
         try {
             this.levelRenderer.render(
                     this.resourcePool,
-                    false,   // renderOutline：绕开 shouldRenderBlockOutline 的 mc.player 读
+                    false,
                     cs,
                     terrainFog,
                     cs.fogData.color,
-                    true,    // shouldRenderSky
-                    false);  // consistentDepthRequired：FBO 上没有 post 链
+                    true,
+                    false);
         } finally {
             StpPortalTarget.pop();
-            // endFrame 不在这——每帧一次，由 endFrameAll 统一轮转
         }
     }
 

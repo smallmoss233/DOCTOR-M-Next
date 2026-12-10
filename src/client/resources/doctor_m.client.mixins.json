@@ -10,7 +10,8 @@
       "GameRendererMixin",
       "LevelRendererAccessor",
       "CameraAccessor",
-      "ClientLevelAccessor"
+      "ClientLevelAccessor",
+      "ClientLevelMixin"
     ],
 	"injectors": {
 		"defaultRequire": 1

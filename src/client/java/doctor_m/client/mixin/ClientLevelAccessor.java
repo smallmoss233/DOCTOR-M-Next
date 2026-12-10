@@ -1,5 +1,6 @@
 package doctor_m.client.mixin;
 
+import net.minecraft.client.multiplayer.ClientChunkCache;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.extract.LevelExtractor;
 import org.spongepowered.asm.mixin.Mixin;
@@ -17,4 +18,8 @@ public interface ClientLevelAccessor {
     @Mutable
     @Accessor("levelExtractor")
     void doctor_m$setLevelExtractor(LevelExtractor extractor);
+
+    /** 字段名对照反编译确认（26.3 ClientLevel 的区块缓存字段） */
+    @Accessor("chunkSource")
+    void doctor_m$setChunkSource(ClientChunkCache cache);
 }

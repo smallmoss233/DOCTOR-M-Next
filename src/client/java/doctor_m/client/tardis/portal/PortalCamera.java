@@ -3,7 +3,7 @@ package doctor_m.client.tardis.portal;
 import com.mojang.blaze3d.pipeline.TextureTarget;
 import com.mojang.renderpearl.api.GpuFormat;
 import doctor_m.client.tardis.portal.PortalDoorHole.DoorHole;
-import doctor_m.stp.StpConfig;
+import doctor_m.tardis.stp.StpConfig;
 import net.minecraft.core.Direction;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;

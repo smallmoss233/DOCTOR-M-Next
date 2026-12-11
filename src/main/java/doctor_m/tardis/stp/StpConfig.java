@@ -1,4 +1,4 @@
-package doctor_m.stp;
+package doctor_m.tardis.stp;
 
 import net.minecraft.resources.Identifier;
 

@@ -1,8 +1,8 @@
 package doctor_m.client.mixin;
 
 import doctor_m.client.mixin.accessor.ClientLevelAccessor;
-import doctor_m.client.stp.StpClientState;
-import doctor_m.stp.StpConfig;
+import doctor_m.client.tardis.stp.StpClientState;
+import doctor_m.tardis.stp.StpConfig;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ClientChunkCache;

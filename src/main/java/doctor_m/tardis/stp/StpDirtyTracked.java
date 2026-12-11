@@ -1,4 +1,4 @@
-package doctor_m.stp;
+package doctor_m.tardis.stp;
 
 /**
  * {@code LevelChunk} 的鸭子接口（由 LevelChunkMixin 注入实现）：

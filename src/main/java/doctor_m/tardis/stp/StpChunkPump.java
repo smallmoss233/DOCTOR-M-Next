@@ -1,4 +1,4 @@
-package doctor_m.stp;
+package doctor_m.tardis.stp;
 
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.resources.ResourceKey;

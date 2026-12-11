@@ -1,6 +1,6 @@
 package doctor_m.tardis;
 
-import doctor_m.stp.StpServerState;
+import doctor_m.tardis.stp.StpServerState;
 import doctor_m.tardis.console.control.ConsoleControlEntity;
 import doctor_m.tardis.console.control.ControlTypes;
 import doctor_m.tardis.console.control.behavior.LandingFacingBehavior;

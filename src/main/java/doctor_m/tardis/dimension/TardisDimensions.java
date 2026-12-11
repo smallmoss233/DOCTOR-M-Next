@@ -1,6 +1,6 @@
 package doctor_m.tardis.dimension;
 
-import doctor_m.stp.StpShadowSync;
+import doctor_m.tardis.stp.StpShadowSync;
 import doctor_m.tardis.TardisManager;
 import doctor_m.tardis.data.TardisData;
 import mosslib.core.dimension.DynamicDimensionManager;

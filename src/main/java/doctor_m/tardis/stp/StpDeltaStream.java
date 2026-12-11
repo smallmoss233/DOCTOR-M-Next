@@ -1,4 +1,4 @@
-package doctor_m.stp;
+package doctor_m.tardis.stp;
 
 import doctor_m.tardis.TardisManager;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
@@ -19,7 +19,7 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 影世界实体增量流（多流版）：对每个「玩家 × 对侧维度」独立 diff 扫描。
+ * 对侧世界实体增量流（多流版）：对每个「玩家 × 对侧维度」独立 diff 扫描。
  *
  * <p>LAST 状态按 (玩家, 维度) 分桶——同一玩家看两扇门时，两条流互不干扰。
  * 双框灰区滞回（增量 24 / 存在 32）语义不变，per 流生效。

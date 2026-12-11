@@ -1,7 +1,7 @@
 package doctor_m.tardis.door;
 
-import doctor_m.stp.StpManager;
-import doctor_m.stp.StpServerState;
+import doctor_m.tardis.stp.StpManager;
+import doctor_m.tardis.stp.StpServerState;
 import doctor_m.tardis.TardisManager;
 import doctor_m.tardis.data.TardisData;
 import net.minecraft.core.BlockPos;

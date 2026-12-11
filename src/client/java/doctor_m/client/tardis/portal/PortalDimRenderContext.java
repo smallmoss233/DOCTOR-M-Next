@@ -9,7 +9,8 @@ import doctor_m.client.mixin.accessor.CameraAccessor;
 import doctor_m.client.mixin.accessor.ClientLevelAccessor;
 import doctor_m.client.mixin.accessor.GameRendererAccessor;
 import doctor_m.client.mixin.accessor.LevelRendererAccessor;
-import doctor_m.client.stp.StpClientState;
+import doctor_m.client.tardis.stp.StpClientState;
+import doctor_m.tardis.stp.StpConfig;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -27,8 +28,8 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 
-import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * per-维度 vanilla 渲染上下文：把 26.3 的「提取 → 状态 → 绘制」管线整个再实例化
@@ -56,6 +57,36 @@ import java.util.Map;
  * <li>lr2 的 viewArea 生命周期：invalidateCompiledGeometry(level, options, cam2, colors)
  * —— vanilla 换维度也只动 extractor.setLevel，ViewArea 由它管。</li>
  * </ul>
+ *
+ * <h2>拓扑假设（性能边界，非正确性依赖）</h2>
+ * 当前 TARDIS 拓扑：一台 TARDIS 一对外门，一个内饰维度只被一扇外门引用，
+ * 因此每帧每个对侧维度至多被一扇门请求。若未来出现「多扇门引用同一维度」
+ * （共用内饰、调试场景等），{@link #render} 会被顺序调用多次——每次完整
+ * extract + render，输出到各自门的 FBO，<b>正确性不受影响</b>（每次 portalCam
+ * 位置不同，extract 会重算），但成本按门数线性增长，相当于把
+ * {@code MAX_ACTIVE_PER_FRAME} 的名义预算偷偷翻倍。届时应在 PortalViewManager
+ * 侧按维度去重到「每维度每帧一扇代表门」，否则帧预算会失控。
+ * <b>本类不对此做去重</b>——它不知道有多少门指向同一维度，去重是调度层的职责。
+ *
+ * <h2>内存闸门契约（{@link CommitGate}）</h2>
+ * 本类两个重活入口都受闸门约束，与 PortalViewManager 侧的闸门分层设防：
+ * <ul>
+ * <li>{@link #obtain}——<b>复用</b>既有上下文零分配、不受限；<b>新建</b>（整套
+ * LevelRenderer + LevelExtractor + ViewArea，主机侧大额分配）干旱期返回 null，
+ * 调用方按「本帧无门景」走冻结显示；</li>
+ * <li>{@link #render}——内部 framegraph 的 {@code CrossFrameResourcePool.acquire}
+ * （→ TextureTarget → vkCreateImage）<b>正是历史崩溃现场</b>，方法入口再设
+ * 一道保险带：拒绘返回 false，调用方保持 quadVp 与上帧 FBO 自洽。</li>
+ * </ul>
+ * 正常路径下 PortalViewManager 已在闸内调用（heavyAllowed 标志），
+ * 这两道保险带只兜未来的新调用方——闸门必须离崩溃现场越近越好。
+ *
+ * <h2>线程契约</h2>
+ * 本类所有静态与实例状态<b>仅在客户端主线程访问</b>（Minecraft 客户端 tick
+ * 与 render 同线程，故 obtain/render/closeFor/retainOnlyLive/endFrameAll 实际
+ * 无并发）。{@link #CONTEXTS} 仍用 {@link ConcurrentHashMap}：`closeFor` 的
+ * 注释提到「维度切换错峰钩子」，若未来该钩子被挪到异步线程，非并发 map 会
+ * 立刻出事故——升级为并发结构是零成本的保险，语义不变。
  */
 public final class PortalDimRenderContext {
 
@@ -63,8 +94,7 @@ public final class PortalDimRenderContext {
     private static final CrossFrameResourcePool SHARED_POOL = new CrossFrameResourcePool(2);
     private static final FogRenderer SHARED_FOG = new FogRenderer();
     private static final ProjectionMatrixBuffer SHARED_PROJECTION = new ProjectionMatrixBuffer("Tardis Portal Projection");
-
-    private static final Map<ResourceKey<Level>, PortalDimRenderContext> CONTEXTS = new HashMap<>();
+    private static final Map<ResourceKey<Level>, PortalDimRenderContext> CONTEXTS = new ConcurrentHashMap<>();
 
     /** 池条目没了（过期 / 穿门消耗）→ 上下文跟着走 */
     public static void retainOnlyLive() {
@@ -77,48 +107,61 @@ public final class PortalDimRenderContext {
 
     /** ★ 立刻弃掉指定维度的上下文，不等 retainOnlyLive 下一帧、更不等池 30s 过期。
      * 两个调用方：consumePreparedLevel 交接前（正确性：close 内含 extractor 归还，
-     * 必须同步跑在交接路径上）；维度切换错峰钩子（内存：三场景峰值窗口放血）。 */
+     * 必须同步跑在交接路径上）；维度切换错峰钩子（内存：三场景峰值窗口放血）。
+     * 不受闸门约束——释放永远允许，干旱期释放更是雪中送炭。 */
     public static void closeFor(ResourceKey<Level> key) {
         PortalDimRenderContext ctx = CONTEXTS.remove(key);
         if (ctx != null) ctx.close();
     }
 
-    /**
-     * 每帧一次，PortalViewManager.renderOffscreenPass 末尾调用：共享池代际轮转 + fog UBO 环复位。
+    /** 每帧一次，PortalViewManager.renderOffscreenPass 末尾调用：共享池代际轮转 + fog UBO 环复位。
      * <b>绝不能每门调一次</b>——代际转太快会把仍在飞行中的帧资源提前销毁。
-     */
+     * 干旱帧（闸门拦下、本帧零渲染）也照常调用：保持每帧一次的节奏，
+     * 且代际推进让干旱前获取的帧资源按正常节奏释放——干旱期这正是放血。 */
     public static void endFrameAll() {
         SHARED_POOL.endFrame();
         SHARED_FOG.endFrame();
     }
 
+    /**
+     * 取该维度的渲染上下文。复用既有实例零分配、不受闸门约束；
+     * 需要新建（首见 / 池换血）时过 {@link CommitGate}：干旱期返回 null，
+     * 调用方按「本帧无门景」处理（冻结显示兜底）。
+     *
+     * @return 上下文；null = 内存干旱期拒绝新建
+     */
     public static PortalDimRenderContext obtain(ClientLevel prepared) {
         ResourceKey<Level> key = prepared.dimension();
         PortalDimRenderContext ctx = CONTEXTS.get(key);
-        if (ctx == null || ctx.level != prepared) {
-            // 池换血（同维度重建）→ 上下文重建
-            if (ctx != null) ctx.close();
-            ctx = new PortalDimRenderContext(prepared);
-            CONTEXTS.put(key, ctx);
+        if (ctx != null && ctx.level != prepared) {
+            // 池换血（同维度重建）→ 旧上下文作废。先关掉：它钉着已换掉的
+            // ClientLevel，干旱期这正是该放的血。
+            ctx.close();
+            CONTEXTS.remove(key);
+            ctx = null;
         }
+        if (ctx != null) return ctx; // 既有上下文：零分配复用，不受闸门约束
+
+        // 新建 = 整套 LevelRenderer + LevelExtractor + ViewArea（主机侧大额分配）。
+        // 干旱期拒绝：返回 null，调用方走冻结显示。
+        if (!CommitGate.allowHeavyWork()) return null;
+
+        ctx = new PortalDimRenderContext(prepared);
+        CONTEXTS.put(key, ctx);
         return ctx;
     }
 
     // ===== 实例 =====
-
     final ClientLevel level;
     final LevelRenderer levelRenderer; // lr2
     final LevelExtractor extractor;    // extractor2
     final LevelRenderState renderState; // state2
     final Camera camera;               // cam2
-
     private int lastWidth = -1, lastHeight = -1;
     private RenderTarget lastTarget;
-
     private final LevelExtractor vanillaExtractor;
-
     /** getViewRotationMatrix 的复用槽：Frustum 构造即消费该矩阵，camera.cullFrustum
-     *  的全部读方（extractor.extract）在本方法返回前同步跑完，跨门复用安全。 */
+     * 的全部读方（extractor.extract）在本方法返回前同步跑完，跨门复用安全。 */
     private final Matrix4f scratchViewRot = new Matrix4f();
 
     private PortalDimRenderContext(ClientLevel prepared) {
@@ -135,7 +178,6 @@ public final class PortalDimRenderContext {
                 mc.getAtlasManager(),
                 mc.getShaderManager(),
                 mc.gameRenderer, 320, 240);
-
         // 探针 H 的 catch：构造器烤进来的是共享 state，立刻换成独立的
         ((LevelRendererAccessor) this.levelRenderer).doctor_m$setLevelRenderState(this.renderState);
 
@@ -158,8 +200,24 @@ public final class PortalDimRenderContext {
         ((ClientLevelAccessor) prepared).doctor_m$setLevelExtractor(this.extractor);
     }
 
-    public void render(PortalCamera portalCam, PortalCamera.Frustum frustum, RenderTarget target,
-                       int width, int height, CameraRenderState mainCamera) {
+    /**
+     * 单帧渲染进门户 FBO。
+     *
+     * <p><b>调用契约</b>：调用方必须先调 {@link CommitGate#beginFrame()}（每帧
+     * 一次），本方法入口的保险带读的是 beginFrame 推进后的状态。未调
+     * beginFrame 直接调用会读到陈旧的「放行」状态，保险带失效。
+     *
+     * <p>入口设闸门保险带：本方法内部的 framegraph acquire
+     * （CrossFrameResourcePool → TextureTarget → vkCreateImage）就是历史崩溃
+     * 现场（VK_ERROR_OUT_OF_DEVICE_MEMORY 那一行）。正常路径下调用方已在闸内
+     * （PortalViewManager 的 heavyAllowed），这道保险带兜未来的新调用方。
+     *
+     * @return 是否实际渲染；false = 闸门拒绘，调用方须保持冻结显示
+     *   （quadVp 不更新，与上帧 FBO 自洽）
+     */
+    public boolean render(PortalCamera portalCam, PortalCamera.Frustum frustum, RenderTarget target, int width, int height, CameraRenderState mainCamera) {
+        if (!CommitGate.allowHeavyWork()) return false;
+
         Minecraft mc = Minecraft.getInstance();
         var deltaTracker = mc.getDeltaTracker();
         float partialTick = deltaTracker.getGameTimeDeltaPartialTick(true);
@@ -208,7 +266,6 @@ public final class PortalDimRenderContext {
         if (dayTime < 0) dayTime = this.level.getGameTime();
         ((GameRendererAccessor) mc.gameRenderer).doctor_m$getGlobalSettingsUniform().update(
                 width, height, 0.75D, dayTime, partialTick, 0, portalCam.position, false);
-
         RenderSystem.setProjectionMatrix(
                 SHARED_PROJECTION.getBuffer(frustum.projectionMatrix), ProjectionType.PERSPECTIVE);
 
@@ -222,6 +279,7 @@ public final class PortalDimRenderContext {
         } finally {
             PortalTarget.pop();
         }
+        return true;
     }
 
     private void close() {
@@ -230,12 +288,17 @@ public final class PortalDimRenderContext {
             if (((ClientLevelAccessor) this.level).doctor_m$getLevelExtractor() == this.extractor) {
                 ((ClientLevelAccessor) this.level).doctor_m$setLevelExtractor(this.vanillaExtractor);
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            StpConfig.warn("portal ctx close: failed to restore vanilla extractor on {}: {}",
+                    this.level.dimension().identifier(), t.toString());
+        }
         try {
             ((LevelRendererAccessor) this.levelRenderer).doctor_m$setSkyRenderer(null);
-        } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {
+        }
         try {
-            this.levelRenderer.close();  // lr2 编译出来的区块网格（显存大头）在这释放
-        } catch (Throwable ignored) {}
+            this.levelRenderer.close();
+        } catch (Throwable ignored) {
+        }
     }
 }

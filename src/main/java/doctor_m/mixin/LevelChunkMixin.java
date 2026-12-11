@@ -1,7 +1,7 @@
 package doctor_m.mixin;
 
-import doctor_m.stp.StpChunkPump;
-import doctor_m.stp.StpDirtyTracked;
+import doctor_m.tardis.stp.StpChunkPump;
+import doctor_m.tardis.stp.StpDirtyTracked;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;

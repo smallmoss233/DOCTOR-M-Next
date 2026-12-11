@@ -1,4 +1,4 @@
-package doctor_m.stp;
+package doctor_m.tardis.stp;
 
 import doctor_m.tardis.TardisManager;
 import doctor_m.tardis.dimension.TardisDimensions;

@@ -2,7 +2,7 @@
 	"schemaVersion": 1,
 	"id": "doctor_m",
 	"version": "${version}",
-	"name": "DOCTOR M",
+	"name": "DOCTOR M-Next",
 	"description": "新一代 Doctor Who 模组！",
 	"authors": [
 		"Small Moss / 核心开发者"

@@ -9,8 +9,6 @@ import doctor_m.tardis.console.control.ControlConfig;
 import doctor_m.tardis.console.control.ControlType;
 import doctor_m.tardis.console.control.ControlTypes;
 import doctor_m.tardis.console.control.TierMode;
-import mosslib.core.bedrock.BedrockCache;
-import mosslib.core.bedrock.BedrockRenderMath;
 import net.fabricmc.fabric.api.resource.ResourceManagerHelper;
 import net.fabricmc.fabric.api.resource.SimpleSynchronousResourceReloadListener;
 import net.minecraft.core.Direction;
@@ -86,14 +84,6 @@ public final class TardisConsoleLoader {
 
         Identifier animation = readId(json, "animation");
         Identifier texture   = readId(json, "texture");
-
-        // cube 欧拉角定序：按模型指定，避免全局切换把其他模型一起改坏。
-        // Blockbench 手工拖出来的自由旋转对定序极敏感，而不同时期导出的模型
-        // 可能用不同定序，所以它必须是 per-model 的。
-        BedrockCache.setGeometryRotationOrder(
-                geometry,
-                BedrockRenderMath.parseOrder(
-                        readString(json, "rotation_order"), null));
 
         String displayName = json.has("display_name")
                 ? json.get("display_name").getAsString() : id.getPath();

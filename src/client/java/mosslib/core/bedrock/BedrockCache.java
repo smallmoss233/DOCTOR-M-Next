@@ -21,18 +21,18 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * <h2>为什么在客户端源集</h2>
  * 它读的是客户端资源管理器，只服务渲染。旧版把它放在双端通用的 {@code src/main}
- * 里，同时又提供 {@code ensureServerGeometryLoaded} 服务端入口，于是同一份静态 map
- * 被客户端重载线程与服务端逻辑共同读写 —— 在集成服务器上就是一个真实的竞态。
- * 边界划在源集上，这类问题不会再出现。
+ * 里，同时又提供服务端入口，于是同一份静态 map 被客户端重载线程与服务端逻辑
+ * 共同读写 —— 在集成服务器上就是一个真实的竞态。边界划在源集上，这类问题
+ * 不会再出现。
  *
  * <h2>惰性加载取代预加载</h2>
- * 旧版在资源重载时扫描全部外观并预读资源，隐含依赖"外观注册表必须先于本缓存完成
- * 重载"，而两者的重载时机分属不同 Fabric 回调，顺序并无保证。现在改为首次请求时
- * 读取，监听器只负责清空，顺序依赖消失。
+ * 旧版在资源重载时扫描全部外观并预读资源，隐含依赖"外观注册表必须先于本缓存
+ * 完成重载"，而两者的重载时机分属不同 Fabric 回调，顺序并无保证。现在改为首次
+ * 请求时读取，监听器只负责清空，顺序依赖消失。
  *
  * <h2>失败可诊断</h2>
- * 加载失败不再只是"打一行日志然后模型凭空消失"，而是记录在案，
- * 可用 {@link #report()} 与 {@link #warmUp(Identifier, Identifier, String...)} 查询。
+ * 加载失败不再只是"打一行日志然后模型凭空消失"，而是记录在案，可用
+ * {@link #report()} 与 {@link #warmUp(Identifier, Identifier, String...)} 查询。
  */
 public final class BedrockCache {
 
@@ -41,57 +41,12 @@ public final class BedrockCache {
     private BedrockCache() {}
 
     /**
-     * 生产使用的坐标定式（镜像/动画语义部分）。
+     * 生产使用的坐标定式（含 cube 的固定 {@code XYZ} 定序）。
      *
-     * <p>cube 的欧拉角定序<b>不在这里</b> —— 它按模型单独指定，见
-     * {@link #setGeometryRotationOrder}。不同模型是在不同时期导出的，
-     * 需要的定序不同，用全局值必然按下葫芦浮起瓢。
+     * <p>定序与几何镜像、动画转换一起固定在 {@link BedrockAxes#DEFAULT}，
+     * 不再按模型区分。
      */
     private static final BedrockAxes BASE_AXES = BedrockAxes.DEFAULT;
-
-    // ============================================================
-    //                   按模型的欧拉角定序
-    // ============================================================
-
-    /**
-     * 几何体 ID → 该模型 cube 旋转的欧拉角定序。
-     *
-     * <p>由外观加载器在解析 JSON 的 {@code rotation_order} 字段时登记。
-     * 未登记的几何体用 {@link BedrockRenderMath.EulerOrder#ZYX}（历史默认）。
-     */
-    private static final Map<Identifier, BedrockRenderMath.EulerOrder> ROTATION_ORDERS =
-            new ConcurrentHashMap<>();
-
-    /**
-     * 为某个几何体指定 cube 欧拉角定序。
-     *
-     * <p>如果该几何体已经缓存过，会作废它以便用新定序重新解析。
-     *
-     * @param geometryId 几何体资源 ID
-     * @param order      该模型导出时使用的定序；null 表示回到默认
-     */
-    public static void setGeometryRotationOrder(Identifier geometryId,
-                                                BedrockRenderMath.EulerOrder order) {
-        if (geometryId == null) return;
-        BedrockRenderMath.EulerOrder previous =
-                order == null ? ROTATION_ORDERS.remove(geometryId)
-                              : ROTATION_ORDERS.put(geometryId, order);
-        if (previous != order) {
-            // 定序变了，缓存的几何体必须重新解析
-            GEOMETRY.remove(geometryId);
-            FAILED_GEOMETRY.remove(geometryId);
-            LOGGER.debug("[bedrock] rotation order for {} = {}", geometryId, order);
-        }
-    }
-
-    private static BedrockRenderMath.EulerOrder orderFor(Identifier geometryId) {
-        return ROTATION_ORDERS.getOrDefault(geometryId,
-                BedrockRenderMath.EulerOrder.ZYX);
-    }
-
-    public static void clearRotationOrders() {
-        ROTATION_ORDERS.clear();
-    }
 
     // ============================================================
     //                        缓存
@@ -165,9 +120,7 @@ public final class BedrockCache {
         }
 
         BedrockParser.Diagnostics diag = new BedrockParser.Diagnostics();
-        // 该几何体自己的欧拉角定序（未登记则用 ZYX）
-        BedrockAxes axes = BASE_AXES.withCubeOrder(orderFor(id));
-        BedrockGeometryModel model = BedrockParser.parseGeometry(json, axes, diag);
+        BedrockGeometryModel model = BedrockParser.parseGeometry(json, BASE_AXES, diag);
         if (model == null) {
             markGeometryFailed(id, "parser rejected geometry: " + diag.summary());
             return null;
@@ -241,7 +194,7 @@ public final class BedrockCache {
         public String describe() {
             StringBuilder sb = new StringBuilder();
             sb.append("geometry=").append(geometryCount)
-              .append(" animation=").append(animationCount);
+                    .append(" animation=").append(animationCount);
             if (!failedGeometry.isEmpty()) {
                 sb.append("\n  failed geometry:");
                 for (Identifier id : failedGeometry) sb.append("\n    ").append(id);

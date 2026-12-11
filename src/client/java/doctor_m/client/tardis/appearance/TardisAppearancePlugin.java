@@ -7,8 +7,6 @@ import com.google.gson.JsonParser;
 import doctor_m.tardis.appearance.TardisAppearance;
 import doctor_m.tardis.appearance.TardisAppearanceRegistry;
 import doctor_m.tardis.appearance.TardisAsset;
-import mosslib.core.bedrock.BedrockCache;
-import mosslib.core.bedrock.BedrockRenderMath;
 import net.fabricmc.fabric.api.client.model.loading.v1.ModelLoadingPlugin;
 import net.fabricmc.fabric.api.client.model.loading.v1.PreparableModelLoadingPlugin;
 import net.minecraft.resources.Identifier;
@@ -144,13 +142,6 @@ public final class TardisAppearancePlugin
             problems.add(appearanceId + ": " + prefix + " has no valid 'geometry' id");
             return null;
         }
-
-        // cube 欧拉角定序：按模型指定。Blockbench 手工自由旋转对定序极敏感，
-        // 不同时期导出的模型可能不同，所以它必须是 per-model 而非全局。
-        BedrockCache.setGeometryRotationOrder(
-                geo,
-                BedrockRenderMath.parseOrder(
-                        readString(o, "rotation_order", null), null));
 
         // animation 缺失 = 静态模型，允许。
         Identifier anim = readIdentifier(o, "animation");

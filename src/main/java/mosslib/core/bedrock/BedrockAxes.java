@@ -19,34 +19,20 @@ import org.joml.Vector3f;
  * @param mirrorAnimation 动画转换是否启用。实际行为：位移做 X 镜像
  *   {@code (-px, py, pz)}，旋转做 {@code (-rx, -ry, rz)}——两者并不同源，
  *   见 {@link #applyAnimationRotation}
- * @param cubeOrder 该模型 cube 旋转的欧拉角定序。<b>注意：当前没有任何
- *   调用方消费此值</b>——{@code BedrockPose} 走的是全局定序重载。
- *   接线完成前它只是携带状态的占位
  */
-public record BedrockAxes(boolean mirrorGeometry, boolean mirrorAnimation, BedrockRenderMath.EulerOrder cubeOrder) {
+public record BedrockAxes(boolean mirrorGeometry, boolean mirrorAnimation) {
 
     /**
-     * 生产定式：几何 X 镜像、动画转换启用，cube 定序
-     * {@link BedrockRenderMath.EulerOrder#XYZ}。
+     * 生产定式：几何 X 镜像、动画转换启用。
      *
-     * <p>cube 的 {@code XYZ} 与 {@link #applyCube} 里的 {@code (-x, -y, z)}
-     * 反变换是配套的，两者共同构成完整还原路径——详见
-     * {@link BedrockRenderMath} 类文档。
+     * <p>cube 的固定 {@code XYZ} 定序（先 X → 再 Y → 最后 Z）与
+     * {@link #applyCube} 里的 {@code (-x, -y, z)} 反变换是配套的，两者
+     * 共同构成完整还原路径——详见 {@link BedrockRenderMath} 类文档。
      */
-    public static final BedrockAxes DEFAULT = new BedrockAxes(true, true, BedrockRenderMath.EulerOrder.XYZ);
+    public static final BedrockAxes DEFAULT = new BedrockAxes(true, true);
 
     /** 完全不转换。用于单元测试里对照原始 JSON 数据。 */
-    public static final BedrockAxes IDENTITY = new BedrockAxes(false, false, BedrockRenderMath.EulerOrder.XYZ);
-
-    /**
-     * 换一个 cube 欧拉角定序，其余不变。{@code null} 视为不变。
-     *
-     * <p>用于"某个模型导出时用了不同定序"的情况。切换前必须确认该模型
-     * cube 的旋转反变换仍是 {@code (-x, -y, z)}，否则两边不配套。
-     */
-    public BedrockAxes withCubeOrder(BedrockRenderMath.EulerOrder order) {
-        return order == null || order == cubeOrder ? this : new BedrockAxes(mirrorGeometry, mirrorAnimation, order);
-    }
+    public static final BedrockAxes IDENTITY = new BedrockAxes(false, false);
 
     /** 动画转换是否启用（供动画采样侧查询）。 */
     public boolean mirrorsAnimation() {
@@ -86,12 +72,12 @@ public record BedrockAxes(boolean mirrorGeometry, boolean mirrorAnimation, Bedro
      * {@code (-x, -y, z)}。这不是几何镜像——它是 Blockbench 从
      * {@code .bbmodel} 导出 JSON 时所做的变换本身（自逆），在此重做一次
      * 即恢复 Blockbench 内部值；之后按
-     * {@link BedrockRenderMath#cubeRotationEuler} 的定序组合即得原姿态，
-     * 两者缺一不可。该导出变换由逐 cube 对照 {@code .bbmodel} 与导出
-     * JSON 得出（单轴与三轴 cube 均一致）。
+     * {@link BedrockRenderMath#cubeRotationEuler} 的固定 {@code XYZ} 定序
+     * 组合即得原姿态，两者缺一不可。该导出变换由逐 cube 对照
+     * {@code .bbmodel} 与导出 JSON 得出（单轴与三轴 cube 均一致）。
      *
      * @param mirror <b>本方法未使用</b>：Blockbench 的 mirror 只翻转 U
-     *   （见 {@link BedrockGeometryModel.Cube#mirror}），不影响顶点位置；
+     *   （见 {@link BedrockGeometryModel.Cube}），不影响顶点位置；
      *   参数保留仅为与解析调用点签名对齐
      */
     public void applyCube(Vector3f origin, Vector3f size, Vector3f pivot, Vector3f rotation, boolean mirror) {

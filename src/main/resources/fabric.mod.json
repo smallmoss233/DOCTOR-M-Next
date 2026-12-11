@@ -3,9 +3,10 @@
 	"id": "doctor_m",
 	"version": "${version}",
 	"name": "DOCTOR M-Next",
-	"description": "新一代 Doctor Who 模组！",
+	"description": "DOCTOR M 下一代，全新的 Doctor Who 模组！",
 	"authors": [
-		"Small Moss / 核心开发者"
+		"Small Moss / 核心开发者",
+        "Icarwas / 二把手"
 	],
 	"contact": {
 		"homepage": "https://fabricmc.net/",

@@ -52,15 +52,15 @@ public final class DynamicDimensionManager {
     private final Function<MinecraftServer, LevelStem> stemFactory;
 
     /** 清单 key 的内存镜像：扫描只遍历它——零分配、不碰 SavedData。
-     *  由写路径维护（getOrCreate / delete），与持久化清单同步。 */
+     * 由写路径维护（getOrCreate / delete），与持久化清单同步。 */
     private final Set<ResourceKey<Level>> known = new HashSet<>();
 
     /** 维度 → 首次观察到"无玩家"的 tick。只存空维度——有人的维度不占条目。 */
     private final Map<ResourceKey<Level>, Long> idleSince = new HashMap<>();
 
     /** 在用谓词：true = 有外部理由保留（飞行中 / 换内饰中 / 将来的隔门观察）。
-     *  带 server 参数：使用方要查自己的注册表才能回答。
-     *  只对闲置满 5 分钟的候选维度提问——查询成本完全不敏感。 */
+     * 带 server 参数：使用方要查自己的注册表才能回答。
+     * 只对闲置满 5 分钟的候选维度提问——查询成本完全不敏感。 */
     private BiPredicate<MinecraftServer, ResourceKey<Level>> inUse = (server, key) -> false;
 
     public DynamicDimensionManager(Identifier dataId, Function<MinecraftServer, LevelStem> stemFactory) {
@@ -91,7 +91,7 @@ public final class DynamicDimensionManager {
 
     /** 服务器启动时调用（构造器已自动注册）。读取清单，逐个恢复维度实例。 */
     public void loadAll(MinecraftServer server) {
-        reset();    // 静态单例跨世界存活：新服务器生命周期从这里开始
+        reset(); // 静态单例跨世界存活：新服务器生命周期从这里开始
         DimensionRegistryData registry = getRegistryData(server);
         // 清掉历史脏数据（如 "ns/xxx/null"），否则会真的去创建这些维度
         registry.cleanup();
@@ -113,26 +113,38 @@ public final class DynamicDimensionManager {
      */
     public void tick(MinecraftServer server) {
         long now = server.getTickCount();
-        if (now % SWEEP_INTERVAL_TICKS != 0) return;    // 绝大多数 tick 在这里返回
-
+        if (now % SWEEP_INTERVAL_TICKS != 0) return; // 绝大多数 tick 在这里返回
         MinecraftServerAccessor acc = (MinecraftServerAccessor) server;
+
         // 1. 刷新闲置计时：每维度 1 次 map 查找 + 1 次 isEmpty
         for (ResourceKey<Level> key : known) {
             ServerLevel level = acc.mosslib$getLevels().get(key);
-            if (level == null) continue;                    // 已卸载，跳过
+            if (level == null) continue; // 已卸载，跳过
             if (level.players().isEmpty()) {
-                idleSince.putIfAbsent(key, now);            // 没人 → 开始/继续计时
+                idleSince.putIfAbsent(key, now); // 没人 → 开始/继续计时
             } else {
-                idleSince.remove(key);                      // 有人在 → 不闲置
+                idleSince.remove(key); // 有人在 → 不闲置
             }
         }
+
         // 2. 到期且无外部保留理由的卸载（removeIf 原地删除，零拷贝）
         idleSince.entrySet().removeIf(e -> {
             if (now - e.getValue() < IDLE_TICKS) return false;
-            if (inUse.test(server, e.getKey())) return false;   // ★ 带 server 提问
+            if (askInUse(server, e.getKey())) return false; // ★ 经防御包装提问
             unload(server, e.getKey());
             return true;
         });
+    }
+
+    /** 库执行使用方回调必须防御：谓词崩溃 ≠ 服务器崩溃。失败方向 = 保留维度
+     * （多占一份内存可恢复，崩服不可恢复）。 */
+    private boolean askInUse(MinecraftServer server, ResourceKey<Level> key) {
+        try {
+            return inUse.test(server, key);
+        } catch (Throwable t) {
+            LOGGER.warn("[MossLib] inUse predicate crashed for {}, keeping dimension", key.identifier(), t);
+            return true;
+        }
     }
 
     // ================================================================
@@ -140,6 +152,12 @@ public final class DynamicDimensionManager {
     // ================================================================
 
     public ServerLevel getOrCreate(MinecraftServer server, ResourceKey<Level> key) {
+        // /null 脏 key 防御补全：registry.add 会拒绝它，known 却照单全收——
+        // 防御和内存镜像分家的历史洞。这里统一早退，两个集合都不进。
+        if (key.identifier().getPath().endsWith("/null")) {
+            LOGGER.warn("[MossLib] Rejecting malformed dimension key {}", key.identifier());
+            return null;
+        }
         getRegistryData(server).add(key);
         known.add(key);    // ★ 不喂 known = 对闲置回收隐形（历史 bug 同款）
         MinecraftServerAccessor acc = (MinecraftServerAccessor) server;
@@ -149,6 +167,8 @@ public final class DynamicDimensionManager {
         if (level == null) return null;
         acc.mosslib$getLevels().put(key, level);
         LOGGER.info("[MossLib] Created dynamic dimension {}", key.identifier());
+        // 常驻仪表：再出幽灵维度时开 debug 日志直接看创建方是谁
+        LOGGER.debug("[MossLib] dimension {} creation site:", key.identifier(), new Throwable("creation site"));
         return level;
     }
 
@@ -185,10 +205,10 @@ public final class DynamicDimensionManager {
      * @return true 表示成功（或磁盘本来就没有数据）
      */
     public boolean delete(MinecraftServer server, ResourceKey<Level> key) {
-        unload(server, key);                            // 幂等，map 里没有就跳过
+        unload(server, key); // 幂等，map 里没有就跳过
         getRegistryData(server).remove(key);
         known.remove(key);
-        idleSince.remove(key);   // 否则 inUse 命中时条目永生
+        idleSince.remove(key); // 否则 inUse 命中时条目永生
         MinecraftServerAccessor acc = (MinecraftServerAccessor) server;
         Path path = acc.mosslib$getStorageSource().getDimensionPath(key);
         if (!Files.exists(path)) {
@@ -211,26 +231,15 @@ public final class DynamicDimensionManager {
 
     private ServerLevel create(MinecraftServer server, ResourceKey<Level> key) {
         MinecraftServerAccessor acc = (MinecraftServerAccessor) server;
-        LevelStem stem = stemFactory.apply(server);     // ★ 维度长相由使用方决定
+        LevelStem stem = stemFactory.apply(server); // ★ 维度长相由使用方决定
         ServerLevelData levelData = new DerivedLevelData(
-                server.getWorldData(),
-                server.getWorldData().overworldData()
-        );
+                server.getWorldData(), server.getWorldData().overworldData());
         long seed = server.getWorldGenSettings().options().seed();
         long biomeZoomSeed = BiomeManager.obfuscateSeed(seed);
         try {
             return new ServerLevel(
-                    server,
-                    acc.mosslib$getExecutor(),
-                    acc.mosslib$getStorageSource(),
-                    levelData,
-                    key,
-                    stem,
-                    false,
-                    biomeZoomSeed,
-                    List.of(),
-                    false
-            );
+                    server, acc.mosslib$getExecutor(), acc.mosslib$getStorageSource(),
+                    levelData, key, stem, false, biomeZoomSeed, List.of(), false);
         } catch (Exception e) {
             LOGGER.error("[MossLib] Failed to create dynamic dimension {}", key.identifier(), e);
             return null;
@@ -238,7 +247,7 @@ public final class DynamicDimensionManager {
     }
 
     /** 清空实例状态。只由 {@link #loadAll} 调用——刻意不公开：
-     *  能被忘掉的钩子一律不做成公开 API。 */
+     * 能被忘掉的钩子一律不做成公开 API。 */
     private void reset() {
         known.clear();
         idleSince.clear();

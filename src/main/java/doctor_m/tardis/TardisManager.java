@@ -31,8 +31,9 @@ public final class TardisManager {
     private TardisManager() {}
 
     // ================================================================
-    //                      清单 / 查询
+    // 清单 / 查询
     // ================================================================
+
     public static TardisRegistryData getRegistry(MinecraftServer server) {
         return server.overworld().getDataStorage().computeIfAbsent(TardisRegistryData.TYPE);
     }
@@ -84,13 +85,11 @@ public final class TardisManager {
     public static TardisData findContextTardis(MinecraftServer server, ServerPlayer player) {
         UUID interiorId = tardisIdFromDimension(player.level().dimension());
         if (interiorId != null) return get(server, interiorId);
-
         TardisData nearest = null;
         double bestDistSq = 16.0 * 16.0;
         double px = player.getX();
         double py = player.getY();
         double pz = player.getZ();
-
         for (TardisData d : getRegistry(server).all()) {
             if (!player.level().dimension().equals(d.exteriorDim())) continue;
             BlockPos dp = d.exteriorPos();
@@ -107,8 +106,9 @@ public final class TardisManager {
     }
 
     // ================================================================
-    //                      维度快捷获取
+    // 维度快捷获取
     // ================================================================
+
     public static ServerLevel getInteriorLevel(MinecraftServer server, TardisData data) {
         ResourceKey<Level> key = ResourceKey.create(
                 Registries.DIMENSION, TardisDimensions.dimensionIdFor(data.id()));
@@ -116,31 +116,50 @@ public final class TardisManager {
     }
 
     public static ServerLevel getOrCreateInteriorLevel(MinecraftServer server, TardisData data) {
+        // ★ 防复活：注册表里没这条 = 已注销。任何攥着陈旧 TardisData 的调用方
+        // （门 BE / 飞行状态 / 待处理内饰队列）都不得让维度重生。
+        // 创建路径不受影响：createNewTardis 先 put 后 ensureInterior，校验天然通过。
+        if (getRegistry(server).get(data.id()) == null) {
+            return null;
+        }
         ResourceKey<Level> key = ResourceKey.create(
                 Registries.DIMENSION, TardisDimensions.dimensionIdFor(data.id()));
         return TardisDimensions.MANAGER.getOrCreate(server, key);
     }
 
     // ================================================================
-    //                      创建 / 恢复 / 删除
+    // 创建 / 恢复 / 删除
     // ================================================================
+
     public static TardisData createNewTardis(MinecraftServer server, UUID owner, ResourceKey<Level> exteriorDim, BlockPos exteriorPos, Direction exteriorFacing) {
         UUID id = UUID.randomUUID();
         BlockPos interiorPos = new BlockPos(0, 64, 0);
-
         TardisData data = new TardisData(
-                id, owner, exteriorDim, exteriorPos, exteriorFacing,
-                interiorPos, exteriorFacing, List.of()
+                id,
+                owner,
+                exteriorDim,
+                exteriorPos,
+                exteriorFacing,
+                interiorPos,
+                exteriorFacing,
+                List.of()
         );
         data.setInteriorBuilt(false);
         data.setTier(ControlTypes.LANDING_FACING.id(), LandingFacingBehavior.tierOf(exteriorFacing));
-
         getRegistry(server).put(data);
         TardisInteriorManager.ensureInterior(server, data);
         return data;
     }
 
     public static void delete(MinecraftServer server, UUID id) {
+        TardisData data = getRegistry(server).get(id);
+        if (data != null) {
+            // ★ 断根：先拆外门再注销。外门是 delete 后唯一幸存的 UUID 持有者
+            // （内门/备用门随内饰维度一起蒸发），它的 counterpart 字段正是
+            // STP 影子同步周期重推 prepare、把刚删维度原样建回来的数据源。
+            // 玩家清场不用管：MANAGER.delete → unload 会把内饰里的人传回主世界出生点。
+            TardisDoorManager.removeExteriorDoor(server, data);
+        }
         getRegistry(server).remove(id);
         StpServerState.clearTardis(id);
         ResourceKey<Level> key = ResourceKey.create(Registries.DIMENSION, TardisDimensions.dimensionIdFor(id));
@@ -148,8 +167,9 @@ public final class TardisManager {
     }
 
     // ================================================================
-    //                      路由转发 (保持旧 API 签名兼容)
+    // 路由转发 (保持旧 API 签名兼容)
     // ================================================================
+
     public static boolean teleportInto(ServerPlayer player, TardisData data) {
         return TardisTeleporter.teleportInto(player, data);
     }
@@ -216,10 +236,8 @@ public final class TardisManager {
     public static void setControlTier(MinecraftServer server, TardisData data, String typeId, int tier) {
         data.setTier(typeId, tier);
         getRegistry(server).setDirty();
-
         ServerLevel interior = getInteriorLevel(server, data);
         if (interior == null) return;
-
         for (ConsoleControlEntity e : interior.getEntities(EntityTypeTest.forClass(ConsoleControlEntity.class), c -> typeId.equals(c.getControlTypeId()))) {
             e.applyTier(tier);
         }

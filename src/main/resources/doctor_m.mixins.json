@@ -3,9 +3,9 @@
 	"package": "doctor_m.mixin",
 	"compatibilityLevel": "JAVA_25",
 	"mixins": [
-      "LevelChunkMixin",
-      "BlockEntityMixin"
-	],
+      "BlockEntityMixin",
+      "LevelChunkMixin"
+    ],
 	"injectors": {
 		"defaultRequire": 1
 	},

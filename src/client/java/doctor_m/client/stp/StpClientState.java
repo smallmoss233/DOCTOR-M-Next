@@ -1,7 +1,7 @@
 package doctor_m.client.stp;
 
-import doctor_m.client.mixin.ClientLevelAccessor;
-import doctor_m.client.mixin.ClientPacketListenerAccessor;
+import doctor_m.client.mixin.accessor.ClientLevelAccessor;
+import doctor_m.client.mixin.accessor.ClientPacketListenerAccessor;
 import doctor_m.client.tardis.portal.PortalDimRenderContext;
 import doctor_m.stp.StpConfig;
 import doctor_m.stp.StpPackets;
@@ -43,6 +43,7 @@ import net.minecraft.world.level.storage.ValueInput;
 import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
 import java.io.ByteArrayInputStream;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;

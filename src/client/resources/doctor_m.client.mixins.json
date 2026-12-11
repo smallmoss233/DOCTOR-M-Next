@@ -3,15 +3,14 @@
 	"package": "doctor_m.client.mixin",
 	"compatibilityLevel": "JAVA_25",
 	"client": [
-      "ClientPacketListenerAccessor",
       "ClientPacketListenerMixin",
-      "GameRendererAccessor",
-      "LevelRendererMixin",
       "GameRendererMixin",
-      "LevelRendererAccessor",
-      "CameraAccessor",
-      "ClientLevelAccessor",
-      "ClientLevelMixin"
+      "LevelRendererMixin",
+      "accessor.CameraAccessor",
+      "accessor.ClientLevelAccessor",
+      "accessor.ClientPacketListenerAccessor",
+      "accessor.GameRendererAccessor",
+      "accessor.LevelRendererAccessor"
     ],
 	"injectors": {
 		"defaultRequire": 1

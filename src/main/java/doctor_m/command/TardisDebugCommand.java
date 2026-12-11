@@ -10,7 +10,6 @@ import doctor_m.tardis.TardisManager;
 import doctor_m.tardis.data.TardisData;
 import doctor_m.tardis.dimension.TardisDimensions;
 import mosslib.core.dimension.DimensionDebug;
-import mosslib.core.dimension.DynamicDimensionManager;
 import mosslib.util.Text;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;

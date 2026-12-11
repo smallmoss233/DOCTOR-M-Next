@@ -1,5 +1,6 @@
 package doctor_m.client.mixin;
 
+import doctor_m.client.mixin.accessor.ClientLevelAccessor;
 import doctor_m.client.stp.StpClientState;
 import doctor_m.stp.StpConfig;
 import net.minecraft.client.Minecraft;
@@ -18,34 +19,24 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
+/** STP 无缝交接的客户端注入点：respawn 时换入预载 level 并跳过加载屏。 */
 @Mixin(ClientPacketListener.class)
 public class ClientPacketListenerMixin {
 
-    /**
-     * HEAD 上膛：存在新鲜 STP 意图时提前打好跳屏标志 + viewCenter。
-     * 必须在 HEAD——vanilla 在 handleRespawn 前半段经 startWaitingForNewLevel
-     * 就开加载屏，在 NEW 注入点才上膛必慢一步（前两版实测教训）。
-     * 完整交接门槛仍由 consumePreparedLevel 把关；误上膛由回退路径撤销。
-     */
+    /** 存在新鲜 STP 意图时上膛跳屏标志 + viewCenter。
+     *  必须在 HEAD：vanilla 在本方法前半段就开加载屏，晚于开屏点的上膛必然失效。 */
     @Inject(method = "handleRespawn", at = @At("HEAD"))
     private void doctor_m$stpArmOverlay(CallbackInfo ci) {
         StpClientState.armOverlayForPendingHandover();
     }
 
-    /**
-     * TAIL 兜底：同步流程结束仍无人消费（如走 update 分支：进方法时
-     * LevelLoadingScreen 已开着）→ 立即作废，不留误吞玩家主动 UI 的窗口。
-     */
+    /** 方法退出时清掉未被消费的标志（如进了「加载屏已开着」的 update 分支），防误吞玩家主动打开的 UI。 */
     @Inject(method = "handleRespawn", at = @At("TAIL"))
     private void doctor_m$stpDiscardLeftoverFlag(CallbackInfo ci) {
         StpClientState.discardUnconsumedOverlaySkip();
     }
 
-    /**
-     * 注入点一：respawn 创建 ClientLevel 时把 prepared level 换进来。
-     * 交接三件事（顺序敏感）：extractor 重指向 / chunkSource 重置 /
-     * viewCenter 预上膛（防远坐标目的地 inRange 静默丢包）。
-     */
+    /** 把 vanilla 新建 ClientLevel 替换为预载 level：重指向 extractor、重置区块缓存、预置 viewCenter。 */
     @Redirect(
             method = "handleRespawn",
             at = @At(value = "NEW", target = "net/minecraft/client/multiplayer/ClientLevel")
@@ -82,14 +73,8 @@ public class ClientPacketListenerMixin {
         return prepared;
     }
 
-    /**
-     * 注入点二（无缝跳屏门）：startWaitingForNewLevel 的 else 分支
-     * minecraft.setScreenAndShow(new LevelLoadingScreen(...)) —— 反编译实锤的
-     * 唯一开屏点。前半段的 levelLoadTracker.startClientLoad 必须照跑
-     * （tracker 完整链路 = ready 才发 player_loaded），所以只吞这一行，
-     * 绝不 cancel 整个方法。handleLogin 同走本方法，但标志只在 STP respawn
-     * 的 HEAD 上膛，登录路径天然不受影响。
-     */
+    /** 跳屏门：吞掉 startWaitingForNewLevel 里打开 LevelLoadingScreen 的一行。
+     *  只拦这一行——同方法里的 levelLoadTracker.startClientLoad 必须照跑，链路断了 30s 超时会回来。 */
     @Redirect(
             method = "startWaitingForNewLevel",
             at = @At(

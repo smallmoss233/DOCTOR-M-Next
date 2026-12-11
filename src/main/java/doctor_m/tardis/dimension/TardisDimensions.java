@@ -1,6 +1,6 @@
 package doctor_m.tardis.dimension;
 
-import doctor_m.stp.StpShadowSync;   // ← 新增 import
+import doctor_m.stp.StpShadowSync;
 import doctor_m.tardis.TardisManager;
 import doctor_m.tardis.data.TardisData;
 import mosslib.core.dimension.DynamicDimensionManager;
@@ -9,12 +9,12 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
-import net.minecraft.world.level.Level;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.dimension.LevelStem;
 import net.minecraft.world.level.levelgen.FlatLevelSource;
 import net.minecraft.world.level.levelgen.flat.FlatLevelGeneratorSettings;
+
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;

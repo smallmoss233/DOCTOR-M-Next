@@ -5,10 +5,10 @@ import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.resource.CrossFrameResourcePool;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
-import doctor_m.client.mixin.CameraAccessor;
-import doctor_m.client.mixin.ClientLevelAccessor;
-import doctor_m.client.mixin.GameRendererAccessor;
-import doctor_m.client.mixin.LevelRendererAccessor;
+import doctor_m.client.mixin.accessor.CameraAccessor;
+import doctor_m.client.mixin.accessor.ClientLevelAccessor;
+import doctor_m.client.mixin.accessor.GameRendererAccessor;
+import doctor_m.client.mixin.accessor.LevelRendererAccessor;
 import doctor_m.client.stp.StpClientState;
 import doctor_m.client.stp.StpPortalTarget;
 import net.minecraft.client.Camera;
@@ -27,6 +27,7 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
+
 import java.util.HashMap;
 import java.util.Map;
 

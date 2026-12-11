@@ -1,15 +1,14 @@
 package doctor_m.client;
 
-import mosslib.core.bedrock.command.BedrockDebugCommand;
 import doctor_m.client.gui.pip.GuiBedrockModelRenderer;
 import doctor_m.client.network.DMClientNetwork;
-import doctor_m.client.stp.ShadowWorldTicker;
 import doctor_m.client.stp.StpClientState;
 import doctor_m.client.tardis.appearance.TardisAppearancePlugin;
 import doctor_m.client.tardis.console.ConsoleAnimationController;
 import doctor_m.client.tardis.console.ConsoleControlClient;
 import doctor_m.client.tardis.console.TardisConsoleLoader;
 import doctor_m.client.tardis.portal.PortalViewManager;
+import doctor_m.client.tardis.portal.PortalWorldTicker;
 import doctor_m.client.tardis.render.ConsoleControlRenderer;
 import doctor_m.client.tardis.render.TardisConsoleRenderer;
 import doctor_m.client.tardis.render.TardisDoorRenderer;
@@ -18,6 +17,7 @@ import doctor_m.register.DMEntityTypes;
 import doctor_m.stp.StpPackets;
 import mosslib.api.ClientHandlers;
 import mosslib.core.bedrock.BedrockCache;
+import mosslib.core.bedrock.command.BedrockDebugCommand;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
@@ -49,7 +49,7 @@ public class DOCTOR_MClient implements ClientModInitializer {
         ClientHandlers.handle(StpPackets.ENTITIES_S2C, StpClientState::onEntitySnapshot);
         ClientHandlers.handle(StpPackets.CHUNK_S2C,    StpClientState::onChunkData);
         ClientHandlers.handle(StpPackets.DELTA_S2C,    StpClientState::onEntityDelta);
-        ShadowWorldTicker.register();
+        PortalWorldTicker.register();
 
         // 区块写入节流：把一次维度切换涌来的几百个区块摊到多帧上写。
         ClientTickEvents.END_CLIENT_TICK

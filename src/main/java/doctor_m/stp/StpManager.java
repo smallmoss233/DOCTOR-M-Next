@@ -4,7 +4,6 @@ import doctor_m.tardis.data.TardisData;
 import doctor_m.tardis.dimension.TardisDimensions;
 import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
-import mosslib.core.dimension.DynamicDimensionManager;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.core.BlockPos;

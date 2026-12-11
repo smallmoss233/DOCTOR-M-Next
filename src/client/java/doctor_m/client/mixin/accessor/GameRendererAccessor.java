@@ -1,15 +1,15 @@
-package doctor_m.client.mixin;
+package doctor_m.client.mixin.accessor;
 
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.GlobalSettingsUniform;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.gen.Accessor;
 
+/** 门户离屏 pass 复用主渲染器的全局设置 uniform。 */
 @Mixin(GameRenderer.class)
 public interface GameRendererAccessor {
 
-    /** 类型实锤（反编译 paste）：update 签名见调用处。复用主实例的 buffer，
-     *  vanilla 每帧 render 体自己会重新 update + setGlobalSettingsUniform，零恢复逻辑。 */
+    /** vanilla 每帧会自己 update 并重设，复用后无需恢复逻辑。 */
     @Accessor("globalSettingsUniform")
     GlobalSettingsUniform doctor_m$getGlobalSettingsUniform();
 }

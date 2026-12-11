@@ -11,7 +11,6 @@ import doctor_m.tardis.door.TardisDoorManager;
 import doctor_m.tardis.door.TardisTeleporter;
 import doctor_m.tardis.flight.TardisFlight;
 import doctor_m.tardis.interior.TardisInteriorManager;
-import mosslib.core.dimension.DynamicDimensionManager;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.Registries;

@@ -66,27 +66,46 @@ import java.util.zip.CRC32;
  *
  * <h2>交接契约（本类最重要的不变量）</h2>
  * {@link #consumePreparedLevel} 只在「STP 穿门意图」上膛时才把 prepared level
- * 交给 vanilla respawn。意图由 prepare 的 enterNow 上膛，
- * 有效期 {@link #STP_INTENT_WINDOW_MS}，交接即消费（一次性）。
- * 指令 tp / 其他 mod 传送 / 死亡重生碰到池条目 → <b>弃条目走 vanilla 新建</b>
- * （对照实验实证 vanilla 路径完全健康；劫持非 STP 传送 = 卡加载屏 + 无地形）。
- * 交接后不跳加载屏：由 vanilla 的 LevelLoadTracker 完整链路完成
- * （区块收齐 + 玩家 section 编译 → 关屏 → player_loaded → 服务端放行 → 完整重绑）。
+ * 交给 vanilla respawn。意图由 prepare 的 enterNow 上膛，有效期
+ * {@link #STP_INTENT_WINDOW_MS}，交接即消费（一次性）。指令 tp / 其他 mod 传送 /
+ * 死亡重生碰到池条目 → <b>弃条目走 vanilla 新建</b>（对照实验实证 vanilla 路径
+ * 完全健康；劫持非 STP 传送 = 卡加载屏 + 无地形）。
  *
- * <h2>条目创建路由与交接后的重建责任（★）</h2>
+ * <p>无缝交接时序（vanilla 顺序反编译实锤，注入点必须严格配合）：
+ * <ol>
+ * <li><b>handleRespawn HEAD</b> → {@link #armOverlayForPendingHandover}：
+ *     跳屏标志必须在此就位——vanilla 开加载屏发生在本方法前半段的
+ *     startWaitingForNewLevel 里，晚于 NEW 注入点的任何上膛都慢一步
+ *     （「屏已开完才置位」，第一版无缝失败实测根因）；</li>
+ * <li><b>new ClientLevel（NEW redirect）</b> → {@link #consumePreparedLevel}
+ *     过五关：意图 / 条目 / 过期 / 就绪，全过才交接；mixin 侧完成
+ *     extractor 重指向 + cache 重置 + viewCenter 过户（{@link #pendingHandoverCenter}）；</li>
+ * <li><b>startWaitingForNewLevel</b>：levelLoadTracker.startClientLoad 照跑，
+ *     唯一开屏调用 {@code setScreenAndShow(new LevelLoadingScreen)} 被 redirect
+ *     吞掉（{@link #pendingOverlaySkip} 一次性消费）。tracker 完整链路后台收尾：
+ *     区块收齐 → 相机 section 编译 → ready → player_loaded → 服务端放行；
+ *     绝不 cancel 整个方法——tracker 注册丢了 30s 就回来；</li>
+ * <li><b>handleRespawn RETURN</b> → {@link #discardUnconsumedOverlaySkip}：
+ *     标志无人消费（如进方法时加载屏已开、走了 update 分支）立即作废，
+ *     防挂窗期间误吞玩家主动 UI（背包/聊天）。</li>
+ * </ol>
+ * 观感：无加载屏，0.3~0.6s 输入冻结，0.5~2s 地形渐入（vanilla 区块流）。
+ *
+ * <h2>条目创建路由（★ 借字段机制，保持原样）</h2>
  * LevelExtractor 的 section 条目只在「区块创建」那一瞬间（replaceWithPacketData）
  * 经 {@code level.levelExtractor} 字段通知创建；{@code setSectionRangeDirty} /
  * {@code allChanged} 只能标脏【已存在】的条目，创建不了新条目。
  * 门户渲染期间该字段 = extractor2 → 条目会被建到门户提取器里，主渲染器对这批
  * 区块一无所知 → 交接后「F3 维度/坐标全对，但画面一片空白」。
  * 因此 tick() 的 apply 循环在 replaceWithPacketData 的创建瞬间把字段临时借给
- * 主提取器（创建完立刻还原，光照/标脏仍走门户上下文，预览不受影响）——
- * 主提取器在预载阶段就持有这批区块的条目；交接后的 tick() 认领扫
- * （{@code handedOver}）再对主提取器重发一遍脏标记，激活重编译。
+ * 主提取器（创建完立刻还原，光照/标脏仍走门户上下文，预览不受影响）。
+ * 交接后借字段退役：chunkSource 重置为全新 cache，服务端重发区块在重指向的
+ * 新提取器上按创建分支重建条目，tracker 重建即全脏驱动编译——
+ * 无认领扫、无重发脏标记（编译需求来源是 tracker 重建全脏，非区块创建通知）。
  *
  * <h2>per-条目状态</h2>
- * chunkRevision / 实体注入列表 / CRC 指纹 / 光照泵脏位全部随条目走——
- * 一个维度的区块更新只触发指向它的门重烘，不跨维度联动。
+ * chunkRevision / 实体注入列表 / CRC 指纹 / 光照泵脏位 / viewCenter 兜底
+ * 全部随条目走——一个维度的区块更新只触发指向它的门重烘，不跨维度联动。
  *
  * <h2>实体快照生命周期</h2>
  * 注入实体记在各自 Prepared 上；换血/重建/交接/淘汰按条目清理。
@@ -139,6 +158,15 @@ public final class StpClientState {
          * drawWeather 首行判 0 跳过——未同步/晴天零开销。 */
         volatile float rainStrength;
 
+        /** ★ viewCenter 兜底：本 level 的 cache 是否已预设中心区块。
+         * 两个设定点：锚点登记（setPriorityAnchors，门的首锚 = 权威中心）、
+         * 首块兜底（onChunkData）。不设则远离原点的目的地在 cache 上被
+         * replaceWithPacketData 的 inRange 全拒——预载静默丢包 +
+         * 交接后 hasAllNeighbors 恒 false → 30s + 空渲染。
+         * 交接时经 {@link #pendingHandoverCenter} 过户给重置后的新 cache。 */
+        volatile boolean viewCenterSet;
+        int centerChunkX, centerChunkZ;
+
         /** 快照落地前积压的增量（applyEntityDelta 的 miss 分支存的），快照落地后回放。 */
         final Map<UUID, StpPackets.StpEntityDeltaS2C.Entry> pendingDelta = new LinkedHashMap<>();
 
@@ -173,17 +201,76 @@ public final class StpClientState {
     private static volatile ResourceKey<Level> stpIntentDim;
     private static volatile long stpIntentMs;
 
-    /** ★ 交接出去的 level：等 mc.level 换成它之后，向主提取器重发一遍脏标记。
-     * 条目本体已在预载时经 apply 循环建进主提取器（见类头「条目创建路由」），
-     * 这一扫负责激活重编译 + 兜住队列残留。 */
+    /** ★ 交接出去的 level：仅作观察窗锚点（mc.level 是否换入的判据）+
+     * 队列残留区块的直写目标；不再做认领扫——cache 重置路径下编译由
+     * 服务端重发区块走创建分支 + tracker 重建全脏驱动，重发脏标记冗余。 */
     private static volatile ClientLevel handedOver;
 
     /** handedOver 上膛时刻；观察期（= 意图窗口）过后统一撤单：
-     * 正常穿门（已扫过）、respawn 中断、玩家再次换维度、断线，全都走这里。 */
+     * 正常穿门（标志已被消费）、respawn 中断、注入点未消费等泄漏场景全走这里。 */
     private static volatile long handedOverMs;
 
-    /** 脏标记重发只做一次（认领可能跨多个 tick 才等到 player 就绪）。 */
-    private static volatile boolean handedOverSwept;
+    // ---- 无缝交接标志（一次性消费）----
+
+    /** ★ 无缝跳屏标志（一次性）。上膛点：handleRespawn HEAD
+     * （{@link #armOverlayForPendingHandover}，必须早于 vanilla 在
+     * startWaitingForNewLevel 里的开屏）；消费点：startWaitingForNewLevel 内
+     * setScreenAndShow redirect——该方法是反编译实锤的唯一开屏调用点。
+     * 泄漏防护三层：vanilla 回退路径由 {@link #abandonStpIntent} 撤销；
+     * handleRespawn 退出无人消费由 {@link #discardUnconsumedOverlaySkip} 作废；
+     * 观察窗过期 tick 再兜一层。 */
+    private static volatile boolean pendingOverlaySkip;
+
+    /** 预载 viewCenter（chunkKey 打包，0 = 未设）：交接瞬间打进重置后的新 cache，
+     * 让重发区块在 vanilla 区块中心包到达前就落进 inRange。
+     * 上膛/撤销时机与 {@link #pendingOverlaySkip} 完全同步。 */
+    private static volatile long pendingHandoverCenter;
+
+    /** 跳屏标志一次性消费（读即清）。 */
+    public static boolean consumeOverlaySkip() {
+        boolean v = pendingOverlaySkip;
+        pendingOverlaySkip = false;
+        return v;
+    }
+
+    /** 交接中心一次性消费（读即清）。 */
+    public static long consumeHandoverCenter() {
+        long v = pendingHandoverCenter;
+        pendingHandoverCenter = 0;
+        return v;
+    }
+
+    /**
+     * handleRespawn HEAD 调用：存在新鲜 STP 意图时提前上膛跳屏标志 + viewCenter。
+     *
+     * <p>★ 为什么在 HEAD 而不是 consumePreparedLevel：vanilla respawn 在
+     * handleRespawn 前半段经 startWaitingForNewLevel 就打开 LevelLoadingScreen
+     * （反编译实锤），而 consumePreparedLevel 跑在 NEW 注入点（建 level 时）——
+     * 那里上膛永远慢一步，正是第一版无缝「屏照开」的根因。
+     * 判定用「意图新鲜」而非完整交接门槛——完整门槛仍由 consumePreparedLevel
+     * 把关；此处误上膛的兜底：abandonStpIntent（全部回退路径）+
+     * discardUnconsumedOverlaySkip（handleRespawn 退出点）双重作废。
+     */
+    public static void armOverlayForPendingHandover() {
+        ResourceKey<Level> dim = stpIntentDim;
+        if (dim == null || System.currentTimeMillis() - stpIntentMs >= STP_INTENT_WINDOW_MS) return;
+        pendingOverlaySkip = true;
+        Prepared p = POOL.get(dim);
+        if (p != null && p.viewCenterSet) {
+            pendingHandoverCenter = chunkKey(p.centerChunkX, p.centerChunkZ);
+        }
+    }
+
+    /**
+     * handleRespawn 退出点调用：同步流程结束仍无人消费（如进方法时
+     * LevelLoadingScreen 已开着 → vanilla 走 update 分支，开屏 redirect 不触发）
+     * → 立即作废，防标志挂窗期间误吞玩家主动 UI（背包/聊天）。
+     * 成功路径下标志已在开屏点消费，此处空操作。
+     */
+    public static void discardUnconsumedOverlaySkip() {
+        pendingOverlaySkip = false;
+        pendingHandoverCenter = 0;
+    }
 
     private static ResourceKey<Level> keyOf(Identifier dimensionId) {
         return ResourceKey.create(Registries.DIMENSION, dimensionId);
@@ -306,7 +393,7 @@ public final class StpClientState {
             } catch (Throwable ignored) {}
         }
         p.injectedEntities.clear();
-        // chunkCrc / pendingDelta 随条目对象一起消亡，无残留。
+        // chunkCrc / pendingDelta / viewCenter 兜底随条目对象一起消亡，无残留。
     }
 
     // ============================================================
@@ -350,6 +437,17 @@ public final class StpClientState {
             RegistryFriendlyByteBuf buf = new RegistryFriendlyByteBuf(
                     Unpooled.wrappedBuffer(payload.packetData()), conn.registryAccess());
             ClientboundLevelChunkWithLightPacket pkt = ClientboundLevelChunkWithLightPacket.STREAM_CODEC.decode(buf);
+
+            // ★ viewCenter 兜底：锚点未及时登记时，首块即中心。网络线程调用只写
+            // 两个 volatile + cache 的中心字段——良性。修远坐标场景预载直写被
+            // inRange 静默拒包（"Ignoring chunk since it's not in the view range"）。
+            if (!target.viewCenterSet) {
+                target.centerChunkX = pkt.x();
+                target.centerChunkZ = pkt.z();
+                target.level.getChunkSource().updateViewCenter(pkt.x(), pkt.z());
+                target.viewCenterSet = true;
+                StpConfig.debug("viewCenter fallback set to {}/{} for {}", pkt.x(), pkt.z(), payload.dimensionId());
+            }
 
             Long key = chunkKey(pkt.x(), pkt.z());
             int crc = chunkFingerprint(payload.packetData());
@@ -622,7 +720,7 @@ public final class StpClientState {
     // 主线程 tick（按条目应用，预算分摊）
     // ============================================================
 
-    /** 每 tick：过期清扫 → 交接认领 → 限量写区块 → 注入实体 → 应用增量 → 泵送光照。 */
+    /** 每 tick：过期清扫 → 交接观察窗 → 限量写区块 → 注入实体 → 应用增量 → 泵送光照。 */
     public static void tick() {
         long now = System.currentTimeMillis();
 
@@ -635,39 +733,16 @@ public final class StpClientState {
             }
         }
 
-        // ---- ★ 交接认领 & 主渲染器重建 ----
-        // 必须排在早退判定【之前】：交接后 PENDING 通常已空，放后面永远跑不到。
-        // 时机说明：handleRespawn 同步换入 prepared level，下一次 tick 这里
-        // mc.level == handedOver 恒成立；此时 level 的 extractor 已被
-        // stp$newLevel 换成 respawn 传入的主提取器，setSectionRangeDirty
-        // 走的就是主渲染器。
+        // ---- 交接观察窗（必须排在早退判定【之前】）----
+        // 认领扫已删：cache 重置路径下编译由「服务端重发区块走创建分支 +
+        // tracker 重建全脏」驱动，重发脏标记冗余（实证：TP 路径完全健康）。
+        // 这里只留撤单：正常穿门（标志已被消费）、respawn 中断、注入点失配
+        // 等泄漏场景，观察窗过期统一作废 handedOver 与无缝标志/交接中心。
         ClientLevel ho = handedOver;
-        if (ho != null) {
-            Minecraft mc0 = Minecraft.getInstance();
-            if (mc0.level == ho && !handedOverSwept && mc0.player != null && mc0.getConnection() != null) {
-                handedOverSwept = true;
-                int r = ((ClientPacketListenerAccessor) mc0.getConnection()).doctor_m$getServerChunkRadius();
-                // 用 floor 而非 getBlockX()：不依赖具体映射名，负坐标同样正确
-                int cx = (int) Math.floor(mc0.player.getX()) >> 4;
-                int cz = (int) Math.floor(mc0.player.getZ()) >> 4;
-                int marked = 0;
-                for (int dx = -r; dx <= r; dx++) {
-                    for (int dz = -r; dz <= r; dz++) {
-                        int x = cx + dx;
-                        int z = cz + dz;
-                        // 只标真实存在的区块（预加载半径 == 服务端半径，正好覆盖）
-                        if (ho.getChunkSource().getChunk(x, z, false) != null) {
-                            ho.setSectionRangeDirty(x, ho.getMinSectionY(), z, x, ho.getMaxSectionY(), z);
-                            marked++;
-                        }
-                    }
-                }
-                StpConfig.debug("handed-over level claimed by renderer; re-dirtied {} chunk columns", marked);
-            }
-            // 观察期结束统一撤单：正常穿门 / respawn 中断 / 玩家又换维度 / 断线
-            if (now - handedOverMs > STP_INTENT_WINDOW_MS) {
-                handedOver = null;
-            }
+        if (ho != null && now - handedOverMs > STP_INTENT_WINDOW_MS) {
+            handedOver = null;
+            pendingOverlaySkip = false;
+            pendingHandoverCenter = 0;
         }
 
         if (PENDING_COUNT.get() == 0 && PENDING_ENTITIES.isEmpty() && PENDING_DELTAS.isEmpty()
@@ -698,9 +773,8 @@ public final class StpClientState {
                 if (target == null) {
                     // ★ 交接把条目摘了，队列里可能还压着该维度的尾巴（穿门瞬间的
                     // 289 包爆发正是高发场景）。旧逻辑在这里 continue = 静默丢弃
-                    // = 交接后脚下/视野里的洞。现在直接写进已交接的 level。
-                    // 注：此处无需借字段——handedOver level 的 extractor 已被
-                    // closeFor 的 CAS + mixin redirect 双重指向主提取器。
+                    // = 交接后脚下/视野里的洞。现在直接写进已交接的 level——
+                    // 新 cache 上恰走创建分支，等于替 vanilla 干活。
                     ClientLevel ho2 = handedOver;
                     if (ho2 != null && Minecraft.getInstance().level == ho2
                             && chunk.dim().equals(ho2.dimension())) {
@@ -846,14 +920,18 @@ public final class StpClientState {
     // ============================================================
 
     /**
-     * 交接门。判定顺序（每条 vanilla 回退路径都必须作废意图）：
+     * 交接门。判定顺序（每条 vanilla 回退路径都必须作废意图 + 撤销无缝标志）：
      * <ol>
-     * <li>无条目 / 已过期 → vanilla；</li>
+     * <li>无条目 → vanilla；</li>
+     * <li>已过期 → 弃条目走 vanilla；</li>
      * <li>★ 无 STP 意图（指令 tp / 其他 mod 传送 / 死亡重生）→ <b>弃条目</b>走 vanilla；</li>
-     * <li>意图匹配且新鲜 → 交接（意图一次性消费；加载屏不跳，
-     * 由 vanilla LevelLoadTracker 完整链路收尾）。</li>
+     * <li>就绪门槛：一个区块数据都没收到 → 弃条目走 vanilla（裸掉白屏防线）。</li>
      * </ol>
-     * 弃条目前先 closeFor：把门户上下文过户进 level 字段的 extractor 还原、
+     * 全部走 → 交接：意图一次性消费；跳屏标志已在 handleRespawn HEAD 上膛
+     * （见类头时序表），此处不再碰——这里再上膛 = 屏已开完，慢一步的实测根因；
+     * cache 重置 + viewCenter 过户由 mixin 交接分支完成。
+     *
+     * <p>弃条目前先 closeFor：把门户上下文过户进 level 字段的 extractor 还原、
      * 释放 GPU 资源——close 幂等（retainOnlyLive 可能已收过），重复调用无害。
      */
     public static ClientLevel consumePreparedLevel(ResourceKey<Level> requestedDimension) {
@@ -906,14 +984,20 @@ public final class StpClientState {
 
         handedOver = p.level;
         handedOverMs = now;
-        handedOverSwept = false;
-        LOGGER.info("handed over prepared ClientLevel for {}", p.dimension.identifier());
+        LOGGER.info("handed over prepared ClientLevel for {} (seamless: overlay skip armed at respawn HEAD)",
+                p.dimension.identifier());
         return p.level;
     }
 
-    /** ★ 放弃 STP 交接意图。所有 vanilla 回退路径必调。 */
+    /**
+     * ★ 放弃 STP 交接意图。所有 vanilla 回退路径必调。
+     * 同步撤销 HEAD 上膛的交接标志：回退路径（含就绪门槛）必须让 vanilla
+     * 加载屏正常打开——标志残留会吞掉回退路径自己的加载屏，玩家直面空世界。
+     */
     private static void abandonStpIntent() {
         stpIntentDim = null;
+        pendingOverlaySkip = false;
+        pendingHandoverCenter = 0;
     }
 
     // ============================================================
@@ -922,11 +1006,23 @@ public final class StpClientState {
 
     private static final Map<ResourceKey<Level>, Set<BlockPos>> PRIORITY_ANCHORS = new ConcurrentHashMap<>();
 
-    /** PortalViewManager 每帧调用：登记各对侧维度的门锚点，整表替换（没人看的维度自动清掉）。 */
+    /** PortalViewManager 每帧调用：登记各对侧维度的门锚点，整表替换（没人看的维度自动清掉）。
+     * 同时承担 viewCenter 设定：门的首锚 = 该维度 cache 的权威中心（只设一次，
+     * 之后由 onChunkData 兜底 or 已设标志短路；交接时经 pendingHandoverCenter 过户）。 */
     public static void setPriorityAnchors(Map<Identifier, List<BlockPos>> anchorsByDim) {
         PRIORITY_ANCHORS.clear();
         for (Map.Entry<Identifier, List<BlockPos>> e : anchorsByDim.entrySet()) {
-            PRIORITY_ANCHORS.put(keyOf(e.getKey()), Set.copyOf(e.getValue()));
+            ResourceKey<Level> dim = keyOf(e.getKey());
+            PRIORITY_ANCHORS.put(dim, Set.copyOf(e.getValue()));
+            Prepared p = POOL.get(dim);
+            if (p != null && !p.viewCenterSet && !e.getValue().isEmpty()) {
+                BlockPos a = e.getValue().get(0);
+                p.centerChunkX = a.getX() >> 4;
+                p.centerChunkZ = a.getZ() >> 4;
+                p.level.getChunkSource().updateViewCenter(p.centerChunkX, p.centerChunkZ);
+                p.viewCenterSet = true;
+                StpConfig.debug("viewCenter set to {}/{} (anchor) for {}", p.centerChunkX, p.centerChunkZ, e.getKey());
+            }
         }
     }
 
@@ -955,7 +1051,8 @@ public final class StpClientState {
         POOL.clear();
         stpIntentDim = null;
         handedOver = null;
-        handedOverSwept = false;
+        pendingOverlaySkip = false;
+        pendingHandoverCenter = 0;
         PENDING.clear();
         PENDING_COUNT.set(0);
         PENDING_ENTITIES.clear();

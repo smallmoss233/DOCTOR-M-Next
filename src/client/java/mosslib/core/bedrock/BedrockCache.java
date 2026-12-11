@@ -13,7 +13,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.Reader;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -33,10 +39,15 @@ import java.util.concurrent.ConcurrentHashMap;
  * <h2>失败可诊断</h2>
  * 加载失败不再只是"打一行日志然后模型凭空消失"，而是记录在案，可用
  * {@link #report()} 与 {@link #warmUp(Identifier, Identifier, String...)} 查询。
+ *
+ * <h2>与模组解耦</h2>
+ * 本类属于技术库，不携带任何模组命名空间：日志来源走类名，重载监听器的
+ * Fabric ID 由调用方通过 {@link #register(Identifier)} 提供。
  */
 public final class BedrockCache {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger("doctor_m/bedrock");
+    /** logger 名 = 类全名（{@code mosslib.core.bedrock.BedrockCache}），不含模组命名空间。 */
+    private static final Logger LOGGER = LoggerFactory.getLogger(BedrockCache.class);
 
     private BedrockCache() {}
 
@@ -218,8 +229,8 @@ public final class BedrockCache {
         return new Report(
                 GEOMETRY.size(),
                 ANIMATIONS.size(),
-                Collections.unmodifiableSet(FAILED_GEOMETRY),
-                Collections.unmodifiableSet(FAILED_ANIMATION),
+                Set.copyOf(FAILED_GEOMETRY),
+                Set.copyOf(FAILED_ANIMATION),
                 Collections.unmodifiableMap(new LinkedHashMap<>(DIAGNOSTICS)));
     }
 
@@ -268,13 +279,20 @@ public final class BedrockCache {
      *
      * <p>监听器只清空缓存与失败标记；真正的读取推迟到首次请求，
      * 因此不再依赖"外观注册表已先完成重载"这一隐式前提。
+     *
+     * <p><b>Fabric ID 由调用方提供</b>：本类是技术库，不自带模组命名空间。
+     * 通常调用方传入 {@code Identifier.fromNamespaceAndPath("<modid>", "tardis_bedrock")}
+     * 之类的稳定 ID；同一模组内多次调用请用同一个 ID，重复注册会由 Fabric
+     * 自身去重（相同 ID 的 listener 只保留一个）。
+     *
+     * @param reloadListenerId 该监听器的 Fabric 全局 ID，非 null
      */
-    public static void register() {
+    public static void register(Identifier reloadListenerId) {
         ResourceManagerHelper.get(PackType.CLIENT_RESOURCES).registerReloadListener(
                 new SimpleSynchronousResourceReloadListener() {
                     @Override
                     public Identifier getFabricId() {
-                        return Identifier.fromNamespaceAndPath("doctor_m", "tardis_bedrock");
+                        return reloadListenerId;
                     }
 
                     @Override

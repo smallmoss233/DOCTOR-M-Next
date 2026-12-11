@@ -23,13 +23,16 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.PictureInPictureRendererRegistry;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderers;
+import net.minecraft.resources.Identifier;
 
 public class DOCTOR_MClient implements ClientModInitializer {
 	@Override
 	public void onInitializeClient() {
+
+        BedrockCache.register(Identifier.fromNamespaceAndPath("doctor_m", "bedrock"));
+
         TardisAppearancePlugin.register();
         TardisConsoleLoader.register();
-        BedrockCache.register();
         PortalViewManager.register();
         BedrockDebugCommand.register();
         DMClientNetwork.register();

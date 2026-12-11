@@ -140,6 +140,10 @@ public final class StpConfig {
     /** 是否把 STP 的关键节点写进日志（排查"传送有缝"时开）。 */
     public static boolean debugLogging = false;
 
+    /** 门户 FBO 单边像素上限（显存安全阀）。2048 = 所有 GPU 都保证的纹理尺寸；
+     *  超出需求（4K 窗口贴脸门）被 clamp，表现为极端贴近时略糊。 */
+    public static final int PORTAL_FBO_MAX = 2048;
+
     /** 统一的日志出口。 */
     private static final org.slf4j.Logger LOGGER =
             org.slf4j.LoggerFactory.getLogger("doctor_m/STP");

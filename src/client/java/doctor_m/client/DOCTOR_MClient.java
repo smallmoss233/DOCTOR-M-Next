@@ -8,12 +8,12 @@ import doctor_m.client.tardis.console.ConsoleAnimationController;
 import doctor_m.client.tardis.console.ConsoleControlClient;
 import doctor_m.client.tardis.console.TardisConsoleLoader;
 import doctor_m.client.tardis.portal.PortalViewManager;
-import doctor_m.client.tardis.portal.PortalWorldTicker;
 import doctor_m.client.tardis.render.ConsoleControlRenderer;
 import doctor_m.client.tardis.render.TardisConsoleRenderer;
 import doctor_m.client.tardis.render.TardisDoorRenderer;
 import doctor_m.register.DMBlockEntities;
 import doctor_m.register.DMEntityTypes;
+import doctor_m.stp.StpConfig;
 import doctor_m.stp.StpPackets;
 import mosslib.api.ClientHandlers;
 import mosslib.core.bedrock.BedrockCache;
@@ -49,7 +49,14 @@ public class DOCTOR_MClient implements ClientModInitializer {
         ClientHandlers.handle(StpPackets.ENTITIES_S2C, StpClientState::onEntitySnapshot);
         ClientHandlers.handle(StpPackets.CHUNK_S2C,    StpClientState::onChunkData);
         ClientHandlers.handle(StpPackets.DELTA_S2C,    StpClientState::onEntityDelta);
-        PortalWorldTicker.register();
+
+        ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            try {
+                StpClientState.tickShadowWorld();
+            } catch (Throwable t) {
+                StpConfig.warn("shadow ticker crashed: {}", t.toString());
+            }
+        });
 
         // 区块写入节流：把一次维度切换涌来的几百个区块摊到多帧上写。
         ClientTickEvents.END_CLIENT_TICK

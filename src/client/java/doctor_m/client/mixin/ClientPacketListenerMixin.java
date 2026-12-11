@@ -31,7 +31,7 @@ public class ClientPacketListenerMixin {
     }
 
     /** 方法退出时清掉未被消费的标志（如进了「加载屏已开着」的 update 分支），防误吞玩家主动打开的 UI。 */
-    @Inject(method = "handleRespawn", at = @At("TAIL"))
+    @Inject(method = "handleRespawn", at = @At("RETURN"))
     private void doctor_m$stpDiscardLeftoverFlag(CallbackInfo ci) {
         StpClientState.discardUnconsumedOverlaySkip();
     }

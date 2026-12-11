@@ -3,6 +3,7 @@ package doctor_m.client.tardis.portal;
 import com.mojang.blaze3d.pipeline.TextureTarget;
 import com.mojang.renderpearl.api.GpuFormat;
 import doctor_m.client.tardis.portal.PortalDoorHole.DoorHole;
+import doctor_m.stp.StpConfig;
 import net.minecraft.core.Direction;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
@@ -14,14 +15,13 @@ import java.util.List;
  * 穿门视角域：虚拟相机 + 钉洞视锥 + 离屏渲染目标。
  *
  * <p>合并自原 PortalCamera / PortalFrustum / PortalFramebuffer 三个顶层文件 ——
- * 三者共同构成"一次穿门渲染的视角端"：
- * Camera 由门洞几何派生，Frustum 由 Camera + 远程门洞派生（构造签名直接吃 PortalCamera），
- * Framebuffer 是该视角的输出画布。
+ * 三者共同构成"一次穿门渲染的视角端"：Camera 由门洞几何派生，Frustum 由
+ * Camera + 远程门洞派生（构造签名直接吃 PortalCamera），Framebuffer 是该视角的输出画布。
  *
  * <p>对外引用变化：
  * <pre>
- *   PortalFrustum      →  PortalCamera.Frustum
- *   PortalFramebuffer  →  PortalCamera.Framebuffer
+ * PortalFrustum → PortalCamera.Frustum
+ * PortalFramebuffer → PortalCamera.Framebuffer
  * </pre>
  */
 public final class PortalCamera {
@@ -36,31 +36,12 @@ public final class PortalCamera {
     /** 世界 → 视图空间的变换矩阵（相机朝 -Z 看），供 DynamicTransforms 使用。 */
     public final Matrix4f viewMatrix;
 
-    public PortalCamera(DoorHole localHole, Direction localFacing,
-                        DoorHole remoteHole, Direction remoteFacing,
-                        Vec3 playerPos) {
-        Vec3 localCenter = centerOf(localHole);
-        Vec3 remoteCenter = centerOf(remoteHole);
-
-        Vec3 fA = dirVec(localFacing);
-        Vec3 fB = dirVec(remoteFacing);
-        Vec3 rA = dirVec(localFacing.getClockWise());
-        Vec3 rB = dirVec(remoteFacing.getClockWise());
-
-        Vec3 rel = playerPos.subtract(localCenter);
-        double w = rel.dot(fA);
-        double u = rel.dot(rA);
-        double v = rel.dot(WORLD_UP);
-
-        this.position = remoteCenter
-                .add(rB.scale(-u))
-                .add(WORLD_UP.scale(v))
-                .add(fB.scale(-w));
-
-        this.forward = fB;
-        this.right = rB.scale(-1);
+    public PortalCamera(DoorHole localHole, Direction localFacing, DoorHole remoteHole, Direction remoteFacing, Vec3 playerPos) {
+        // 相机位置 = 玩家眼位的穿门映射，与门平面点映射共用同一份实现
+        this.position = mapThroughPortal(localHole, localFacing, remoteHole, remoteFacing, playerPos);
+        this.forward = dirVec(remoteFacing);
+        this.right = dirVec(remoteFacing.getClockWise()).scale(-1);
         this.up = WORLD_UP;
-
         this.viewMatrix = new Matrix4f().lookAt(
                 (float) position.x, (float) position.y, (float) position.z,
                 (float) (position.x + forward.x),
@@ -77,9 +58,8 @@ public final class PortalCamera {
         return new Vec3(dir.getStepX(), dir.getStepY(), dir.getStepZ());
     }
 
-    /** 门平面点的穿门映射——与构造器里相机位置同一套 180° 旋转约定，供可见多边形换侧用。 */
-    public static Vec3 mapThroughPortal(DoorHole localHole, Direction localFacing,
-                                        DoorHole remoteHole, Direction remoteFacing, Vec3 p) {
+    /** 门平面点的穿门映射（180° 旋转约定）。相机位置与可见多边形换侧都经由这里，约定只存在一份。 */
+    public static Vec3 mapThroughPortal(DoorHole localHole, Direction localFacing, DoorHole remoteHole, Direction remoteFacing, Vec3 p) {
         Vec3 localCenter = centerOf(localHole);
         Vec3 remoteCenter = centerOf(remoteHole);
         Vec3 fA = dirVec(localFacing);
@@ -171,12 +151,8 @@ public final class PortalCamera {
 
     public static final class Framebuffer {
 
-        private final TextureTarget target;
-
-        public Framebuffer() {
-            this.target = new TextureTarget("Tardis_Portal_Target", 1920, 1080,
-                    GpuFormat.RGBA8_UNORM, GpuFormat.D32_FLOAT);
-        }
+        /** 惰性创建：首次 resize 才分配，构造时不分配。 */
+        private TextureTarget target;
 
         /**
          * 带迟滞的尺寸调整。TextureTarget.resize = 销毁重建纹理，很贵：
@@ -185,22 +161,49 @@ public final class PortalCamera {
          * FBO 比需求大只意味着轻度过采样（更锐），映射自洽不受影响。
          */
         public void resize(int width, int height) {
-            if (width <= target.width && height <= target.height
+            if (target != null
+                    && width <= target.width && height <= target.height
                     && width >= target.width * 3 / 4 && height >= target.height * 3 / 4) {
                 return;
             }
-            int gw = Math.min(4096, Math.max(128, (width * 13 / 10 + 63) / 64 * 64));
-            int gh = Math.min(4096, Math.max(128, (height * 13 / 10 + 63) / 64 * 64));
-            target.resize(gw, gh);
+            int gw = grow(width);
+            int gh = grow(height);
+            if (target == null) {
+                target = new TextureTarget("Tardis_Portal_Target", gw, gh,
+                        GpuFormat.RGBA8_UNORM, GpuFormat.D32_FLOAT);
+            } else {
+                target.resize(gw, gh);
+            }
         }
 
-        public int width() { return target.width; }
-        public int height() { return target.height; }
+        /** 需求 → 分配尺寸：×1.3 预占 → 256px 对齐 → config 上限 clamp。
+         *  256 步进（原 64）把逼近门同一段路的销毁重建次数砍一半以上，多占显存平均 <15%；
+         *  clamp 是显存安全阀——4096 上限时贴脸 fullscreen 门单只 FBO 峰值 ~134MB，
+         *  2048 下 ~34MB，4K 窗口的极端贴近场景以轻微模糊换取驱动限制内的安全。 */
+        private static int grow(int need) {
+            int snapped = (need * 13 / 10 + 255) / 256 * 256;
+            return Math.min(StpConfig.PORTAL_FBO_MAX, Math.max(256, snapped));
+        }
 
-        public TextureTarget getTarget() { return target; }
+        /** 以下三个读取方法要求先调用过 resize。 */
+        public int width() {
+            return target.width;
+        }
 
+        public int height() {
+            return target.height;
+        }
+
+        public TextureTarget getTarget() {
+            return target;
+        }
+
+        /** destroy 后回到未分配态；对象被复用时下次 resize 会自动重建。 */
         public void destroy() {
-            target.destroyBuffers();
+            if (target != null) {
+                target.destroyBuffers();
+                target = null;
+            }
         }
     }
 }

@@ -1,7 +1,7 @@
 package doctor_m.client.mixin;
 
 import com.mojang.renderpearl.api.commands.RenderPass;
-import doctor_m.client.stp.StpPortalTarget;
+import doctor_m.client.tardis.portal.PortalTarget;
 import doctor_m.client.tardis.portal.PortalMaskRenderer;
 import doctor_m.client.tardis.portal.PortalViewManager;
 import net.minecraft.client.Minecraft;
@@ -20,7 +20,7 @@ public class LevelRendererMixin {
     /** 实体通道开头画遮罩。重入闸门：门户离屏 pass 期间 gameRenderState 是主相机状态，且不能往 FBO 里挖洞。 */
     @Inject(method = "executeSolid", at = @At("HEAD"))
     private void onExecuteSolidHead(ChunkSectionsToRender chunkSectionsToRender, FeatureRenderDispatcher.PreparedFrame featureFrame, RenderPass renderPass, CallbackInfo ci) {
-        if (StpPortalTarget.active()) return;
+        if (PortalTarget.active()) return;
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null) return;
         var camera = mc.gameRenderer.gameRenderState().levelRenderState.cameraRenderState;
@@ -30,7 +30,7 @@ public class LevelRendererMixin {
     /** 实体通道结尾贴门户 quad。重入闸门：防止门户 FBO 在自己里面采样+渲染自己。 */
     @Inject(method = "executeSolid", at = @At("TAIL"))
     private void onExecuteSolidTail(ChunkSectionsToRender chunkSectionsToRender, FeatureRenderDispatcher.PreparedFrame featureFrame, RenderPass renderPass, CallbackInfo ci) {
-        if (StpPortalTarget.active()) return;
+        if (PortalTarget.active()) return;
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null) return;
         PortalViewManager.get().renderPortalQuad(renderPass);

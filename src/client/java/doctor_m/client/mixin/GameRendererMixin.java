@@ -1,7 +1,7 @@
 package doctor_m.client.mixin;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
-import doctor_m.client.stp.StpPortalTarget;
+import doctor_m.client.tardis.portal.PortalTarget;
 import doctor_m.client.tardis.portal.PortalViewManager;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.GameRenderer;
@@ -19,7 +19,7 @@ public class GameRendererMixin {
      *  在 mainRenderTarget() 本体上拦一次即可覆盖 LevelRenderer 内全部调用点（含 lambda 与构造参数）。 */
     @Inject(method = "mainRenderTarget", at = @At("HEAD"), cancellable = true)
     private void stp$redirectMainTarget(CallbackInfoReturnable<RenderTarget> cir) {
-        RenderTarget target = StpPortalTarget.current();
+        RenderTarget target = PortalTarget.current();
         if (target != null) {
             cir.setReturnValue(target);
         }

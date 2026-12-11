@@ -1,4 +1,4 @@
-package doctor_m.client.stp;
+package doctor_m.client.tardis.portal;
 
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
@@ -13,11 +13,11 @@ import com.mojang.blaze3d.pipeline.RenderTarget;
  *
  * <p>只在渲染线程、只在 lr2.render() 调用窗口内非空，窗口外零开销。
  */
-public final class StpPortalTarget {
+public final class PortalTarget {
 
     private static final ThreadLocal<RenderTarget> CURRENT = new ThreadLocal<>();
 
-    private StpPortalTarget() {}
+    private PortalTarget() {}
 
     public static void push(RenderTarget target) {
         CURRENT.set(target);

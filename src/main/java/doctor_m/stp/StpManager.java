@@ -40,57 +40,69 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>本类的方法天然按维度键控：requestPreload 一次只服务一台 TARDIS 的对侧
  * 维度，多门并存时 trigger 逐台调用；编码缓存键含维度，同一维度的编码结果
  * 多玩家共享。
+ *
+ * <p>排队半径分档：两个 request 入口在触发时刻只入队<b>远档</b>
+ * （{@code tierRadius(PRELOAD_DISTANCE, 满档)}），玩家走近后的扩圈由
+ * {@link StpTrigger} 按真实距离驱动。prepare 包里声明的半径仍是满档——
+ * 声明（客户端理解为「本会话最终铺到的范围」）与实际到达（档位控制）解耦，
+ * 见 {@link #sendPrepare}。
  */
 public final class StpManager {
-
     private static final Logger LOGGER = LoggerFactory.getLogger("doctor_m/STP");
-
     private StpManager() {}
 
     // ============ 区块编码缓存 ============
-
     // 编码一个区块（方块序列化 + 光照包构造）是 STP 最贵的操作。按 (维度, 坐标)
     // 缓存：多玩家共享一份编码；≤TTL 的陈旧对预载快照可接受。
     private record ChunkCacheKey(ResourceKey<Level> dim, ChunkPos pos) {}
     private record CachedChunk(byte[] data, long atMs) {}
-
     private static final Map<ChunkCacheKey, CachedChunk> CHUNK_CACHE = new ConcurrentHashMap<>();
 
-    /** TTL 必须大于重灌周期 6s（40t×3）：否则每轮重灌必然全量 miss，缓存形同虚设。
-     * 取 7s 隔轮命中（命中不续期）；代价是区块改动反映到门后的最坏延迟 ~12s。 */
+    /** TTL 必须大于增量重灌周期 6s（40t×3）：否则每轮重灌必然全量 miss，缓存形同虚设。
+     * 取 7s 隔轮命中（命中不续期）；代价是区块改动反映到门后的最坏延迟 ~12s。
+     * 30s 全量洪泛必然全量 miss（TTL 7s < 30s），按设计整档重编码。 */
     private static final long CHUNK_CACHE_TTL_MS = 7_000L;
 
-    /** 容量必须容下世界侧全半径 289 + 并发第二条流，否则半路触发 clear()
-     * 把刚编码的全核掉、二次流全量重编码。 */
+    /** 容量按「多条流并存」留量：世界侧满档 81（半径 4 的 9×9）＋内饰 25，
+     * 再叠并发第二条流与多玩家共享条目。分档后常态驻留只有远档 25/流，
+     * 触顶 clear() 引发的重编码面进一步缩小——1024 只会更宽裕。 */
     private static final int CHUNK_CACHE_MAX = 1024;
 
     // ============ 实体快照 ============
-
-    /** 实体快照收集半径（格）。门户烘焙半径 16，留余量；y 全高度收集
-     * （调用点只有 x/z，实体 NBT 小，不值得分层裁剪）。 */
-    private static final double ENTITY_SNAPSHOT_RADIUS = 24.0;
+    /** 实体快照收集半径（格）。与门户烘焙半径 16 对齐；y 全高度收集
+     * （调用点只有 x/z，实体 NBT 小，不值得分层裁剪）。
+     * 注意：16 格 ⊂ 远档 2 区块（32×32），实体快照永远落在最低档范围内，
+     * 不需要随档位门控。 */
+    private static final double ENTITY_SNAPSHOT_RADIUS = 16;
 
     // ============ 进 TARDIS ============
-
+    /**
+     * 玩家在外门附近时调用：登记影世界跟踪 + 发 prepare + 排内饰区块 + 请求实体快照。
+     *
+     * <p>排队走分档入口 {@link StpChunkPump#expandTo}：触发时刻按
+     * {@code tierRadius(PRELOAD_DISTANCE, …)} 落在远档。内饰满档 2 与远档
+     * 相等（{@link StpConfig#tierRadius} 三档全塌缩），所以这里实际等价满档；
+     * 仍统一经 expandTo 走，保持「排队半径决策只有一个入口」——
+     * TARDIS_PRELOAD_RADIUS 日后调大时无需改这里。
+     */
     public static void requestPreload(MinecraftServer server, ServerPlayer player, TardisData data) {
         // ★ 防复活守卫：陈旧 TardisData（已注销 TARDIS）直接拒绝——
         // 下面那行 MANAGER.getOrCreate 绕过 TardisManager 注册表，是独立的复活入口
         if (TardisManager.get(server, data.id()) == null) return;
         UUID playerId = player.getUUID();
         if (!StpServerState.addPreloaded(playerId, data.id())) return;
-
         // 影世界：登记持续同步（周期 prepare/区块/实体重推），使门后内饰活起来。
         // 多门：每台 TARDIS 一条跟踪条目，互不覆盖。
         StpShadowSync.trackTardis(playerId, data.id(), data.interiorPos());
-
         ResourceKey<Level> key = ResourceKey.create(
                 Registries.DIMENSION, TardisDimensions.dimensionIdFor(data.id()));
         ServerLevel level = TardisDimensions.MANAGER.getOrCreate(server, key);
         sendPrepare(server, player, data.id(), key, false, StpConfig.TARDIS_PRELOAD_RADIUS);
-
         if (level != null && data.interiorPos() != null) {
             BlockPos interior = data.interiorPos();
-            StpChunkPump.enqueueRadius(player, level, interior.getX(), interior.getZ(), StpConfig.TARDIS_PRELOAD_RADIUS);
+            // 触发时刻远档入队（见方法注释：内饰档位塌缩，等价满档）
+            StpChunkPump.expandTo(player, level, interior.getX(), interior.getZ(),
+                    StpConfig.tierRadius(StpConfig.PRELOAD_DISTANCE, StpConfig.TARDIS_PRELOAD_RADIUS));
             requestEntitySnapshot(server, level, interior.getX(), interior.getZ(), player);
         }
     }
@@ -113,7 +125,6 @@ public final class StpManager {
     // =========================================================
     // 实体快照泵：END_SERVER_TICK
     // =========================================================
-
     /** 快照时钟：每 server tick +1，dueTick 的基准。 */
     private static int snapshotClock = 0;
 
@@ -129,20 +140,16 @@ public final class StpManager {
     static void endServerTick(MinecraftServer server) {
         snapshotClock++;
         if (PENDING_SNAPSHOTS.isEmpty()) return;
-
         // 暖机预算是「全服每 tick」不是「每条每 tick」：多门同时触发时
         // 旧逻辑叠成 N×4 次同步 getChunk/tick——首接近最强尖峰源。
         int warmupBudget = PendingSnapshot.WARMUP_TOTAL_PER_TICK;
-
         for (Iterator<PendingSnapshot> it = PENDING_SNAPSHOTS.iterator(); it.hasNext(); ) {
             PendingSnapshot p = it.next();
-
             // 断线（或重连换实例）直接丢弃，不发死人包
             if (server.getPlayerList().getPlayer(p.player.getUUID()) != p.player) {
                 it.remove();
                 continue;
             }
-
             // ---------- 阶段一：暖机（预算闸只管这里）----------
             if (p.dueTick < 0) {
                 if (warmupBudget <= 0) continue;
@@ -158,7 +165,6 @@ public final class StpManager {
                 }
                 continue;
             }
-
             // ---------- 阶段二：到期收集 ----------
             if (p.dueTick > snapshotClock) continue;
             it.remove();
@@ -171,17 +177,25 @@ public final class StpManager {
     }
 
     // ============ 出 TARDIS ============
-
-    /** 玩家在 TARDIS 里靠近内门时调用：预载主世界落点周围区块 + 实体快照。 */
+    /**
+     * 玩家在 TARDIS 里靠近内门时调用：预载主世界落点周围区块 + 实体快照。
+     *
+     * <p>触发时刻只铺<b>远档</b>（25 块，约 0.3 秒铺完）——站着不动的玩家
+     * 不再常驻满档；玩家走近内门时 {@link StpTrigger} 按真实距离逐级
+     * {@link StpChunkPump#expandTo} 到满档。prepare 声明的半径仍是满档
+     * （声明与实际到达解耦，见 {@link #sendPrepare}）。
+     */
     public static void requestPreloadWorld(MinecraftServer server, ServerPlayer player, ResourceKey<Level> worldDim, int centerX, int centerZ) {
         // 影世界：登记主世界侧持续同步（人在 TARDIS 里时门后主世界活起来）
         StpShadowSync.trackWorld(player.getUUID(), worldDim, centerX, centerZ);
-
         sendPrepare(server, player, player.getUUID(), worldDim, false, StpConfig.WORLD_PRELOAD_RADIUS);
-
         ServerLevel level = server.getLevel(worldDim);
         if (level == null) return;
-        StpChunkPump.enqueueRadius(player, level, centerX, centerZ, StpConfig.WORLD_PRELOAD_RADIUS);
+        // 触发时刻远档入队：tierRadius(24, WORLD_PRELOAD_RADIUS) = TIER_FAR_RADIUS。
+        // 这里用触发距离常数而不是玩家实时距离——统一「触发 = 远档」这一条规则，
+        // 实时换档留给 StpTrigger（至多晚 CHECK_INTERVAL = 5 tick，无感）。
+        StpChunkPump.expandTo(player, level, centerX, centerZ,
+                StpConfig.tierRadius(StpConfig.PRELOAD_DISTANCE, StpConfig.WORLD_PRELOAD_RADIUS));
         requestEntitySnapshot(server, level, centerX, centerZ, player);
     }
 
@@ -192,11 +206,15 @@ public final class StpManager {
     }
 
     // ============ 通用发送 ============
-
     /**
      * 四个入口共用的 prepare 发送点（StpShadowSync 影世界周期重推共用）。
      * dayTime 取目标维度的 tick 快照；rainStrength 取 getRainLevel(1.0F) 原值
      * （自带 ~30s 淡入淡出，prepare 周期重发 = 天气免费搭车）。
+     *
+     * <p>{@code preloadRadiusChunks} 是<b>声明半径</b>，不是发送承诺：初次
+     * prepare 传满档（客户端据此知道本会话最终铺到的范围），周期重推与
+     * notifyEntering 传 0（不带半径语义）。服务端实际发送量由泵的档位决定，
+     * 与本参数无关——分档扩圈因此不需要动这个包的字段。
      */
     static void sendPrepare(MinecraftServer server, ServerPlayer player, UUID sessionId, ResourceKey<Level> targetDim, boolean enterNow, int preloadRadiusChunks) {
         // ★ 防复活守卫：TARDIS 维度的 prepare 必须先过注册表。
@@ -282,8 +300,7 @@ public final class StpManager {
         }
         ServerPlayNetworking.send(player, new StpPackets.StpEntitiesS2C(
                 level.dimension().identifier(), data));
-        StpConfig.debug("entity snapshot: {} entities, {} bytes → {}",
-                collected.size(), data.length, StpConfig.name(level.dimension().identifier()));
+        StpConfig.debug("entity snapshot: {} entities, {} bytes → {}", collected.size(), data.length, StpConfig.name(level.dimension().identifier()));
     }
 
     public static void sendChunk(MinecraftServer server, ServerPlayer player, ServerLevel level, ChunkPos pos) {
@@ -294,14 +311,13 @@ public final class StpManager {
     }
 
     // ============ 延迟实体快照（反竞态 + 预热游标） ============
-
     /**
      * 待发送的延迟快照。自维护队列、到期点选在 END_SERVER_TICK：它晚于当 tick
      * 的 level.tick，实体管理器的装载队列必然已推进完毕。
      *
-     * <p>区块预热游标化：请求点不一次性强载 16 个区块（单拍尖峰），每 tick 经
-     * {@link #advance} 推进至多 {@link #WARMUP_PER_TICK} 个，铺完后 +2 tick 再
-     * 收集——客户端本来就按「区块排空」门控快照应用，晚几 tick 收集零损失。
+     * <p>区块预热游标化：请求点不一次性强载 9 个区块（3×3，单拍尖峰），每 tick
+     * 经 {@link #advance} 推进至多 {@link #WARMUP_PER_TICK} 个，铺完后 +2 tick
+     * 再收集——客户端本来就按「区块排空」门控快照应用，晚几 tick 收集零损失。
      */
     private static final class PendingSnapshot {
         /** 每 tick 至多强载的区块数，与 {@link StpConfig#CHUNK_SEND_PER_TICK} 对齐。 */
@@ -310,7 +326,6 @@ public final class StpManager {
          * WARMUP_PER_TICK；总闸防多门并发把同步 getChunk 堆成单拍尖峰。
          * 单门时 min(8, 4) = 4。 */
         static final int WARMUP_TOTAL_PER_TICK = 8;
-
         final ServerPlayer player;
         final ServerLevel level;
         final int centerX, centerZ;
@@ -318,7 +333,6 @@ public final class StpManager {
         int cx, cz;
         /** -1 = 还在铺区块；≥0 = 铺完后 +2 tick 的收集到期点。 */
         int dueTick = -1;
-
         PendingSnapshot(ServerPlayer player, ServerLevel level, int centerX, int centerZ) {
             this.player = player;
             this.level = level;
@@ -332,11 +346,7 @@ public final class StpManager {
             this.cx = minCX;
             this.cz = minCZ;
         }
-
-        ResourceKey<Level> dim() {
-            return level.dimension();
-        }
-
+        ResourceKey<Level> dim() { return level.dimension(); }
         /** 推进游标并强制加载，每 tick 至多 maxLoads 个；true = 范围铺完。
          * 已加载区块的 getChunk 是 µs 级查表，计入预算只是多花几 tick，无损。 */
         boolean advance(int maxLoads) {
@@ -354,8 +364,8 @@ public final class StpManager {
     private static final List<PendingSnapshot> PENDING_SNAPSHOTS = new ArrayList<>();
 
     static {
-        StpShadowSync.register();   // 影世界维持器：与本回调共用 END_SERVER_TICK 时机
-        StpDeltaStream.register();  // 实体增量流（10Hz 位置/姿态）：同线程注册
+        StpShadowSync.register(); // 影世界维持器：与本回调共用 END_SERVER_TICK 时机
+        StpDeltaStream.register(); // 实体增量流（10Hz 位置/姿态）：同线程注册
         ServerTickEvents.END_SERVER_TICK.register(StpManager::endServerTick);
     }
 
@@ -368,7 +378,7 @@ public final class StpManager {
      * 队列排空后再收集。
      *
      * <p>去重键为 (玩家, 维度, 锚点)：多门并存时同一玩家可同时对多个维度
-     * 挂延迟快照，不同维度互不吞；预热窗（16 区块 ÷ 4/tick + 2 ≈ 6 tick）
+     * 挂延迟快照，不同维度互不吞；预热窗（9 区块 ÷ 4/tick + 2 ≈ 5 tick）
      * 远小于 10s 周期重推间隔，去重不吞周期重推。
      */
     static void requestEntitySnapshot(MinecraftServer server, ServerLevel level, int centerX, int centerZ, ServerPlayer player) {

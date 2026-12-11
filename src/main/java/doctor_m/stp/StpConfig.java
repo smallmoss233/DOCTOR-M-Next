@@ -14,9 +14,9 @@ public final class StpConfig {
      *
      * <p>这个值本质上决定了"预加载有多少时间预算"。玩家朝门走过去时会先在
      * 这个距离触发排队，然后 {@link StpChunkPump} 在玩家走完这段路的时间里
-     * 把区块平稳发完。所以它同时也是"能铺多少区块"的上限：
-     * 走完 24 格约 4.3 秒，按 {@link #CHUNK_SEND_PER_TICK} 每流每 tick 4 个算，
-     * 约能铺 340 个区块 —— 足够覆盖半径 8（17×17=289）。
+     * 把区块平稳发完。触发时只铺远档（{@link #TIER_FAR_RADIUS}，25 块，
+     * 约 0.3 秒铺完），走近再按 {@link #tierRadius} 逐级扩到满档——
+     * 所以这段行进时间现在非常宽裕。
      */
     public static final double PRELOAD_DISTANCE = 24.0;
     public static final double PRELOAD_DISTANCE_SQ = PRELOAD_DISTANCE * PRELOAD_DISTANCE;
@@ -25,24 +25,62 @@ public final class StpConfig {
     public static final int CHECK_INTERVAL = 5;
 
     /**
-     * 出 TARDIS 时预加载主世界落点周围的区块半径。
+     * 出 TARDIS 时主世界落点周围区块的<b>满档</b>半径。
      *
-     * <p>这是"出 TARDIS 卡不卡"最关键的一个数。旧值是 1（只铺 9 个区块）——
-     * 而主世界视距内的区块数以百计，9 个区块对卡顿几乎没有任何帮助，
-     * 玩家出门后仍然要在原地等其余地形下载。
+     * <p>触发时只铺 {@link #TIER_FAR_RADIUS}（25 块），玩家走近由
+     * {@link #tierRadius} 逐级扩圈，最快在 {@link #TIER_NEAR_DISTANCE} 内
+     * 补满到这里：81 块（9×9）按 {@link #CHUNK_SEND_PER_TICK} 约 1 秒铺完。
      *
-     * <p>取 8 时铺 289 个区块。配合 {@link #PRELOAD_DISTANCE} = 24 格的行进时间，
-     * 可以在玩家走到门前把这一片全部铺完。
+     * <p>它同时是「门里能看到多远」与「穿门后脚下已加载范围」的上限——
+     * 调小要同时接受门外远景变浅（远处提前进入 vanilla 流的渐入）。
      */
-    public static final int WORLD_PRELOAD_RADIUS = 8;
+    public static final int WORLD_PRELOAD_RADIUS = 4;
 
     /**
-     * 进入 TARDIS 时预加载的区块半径。
+     * 进入 TARDIS 时内饰周围区块的<b>满档</b>半径。
      *
-     * <p>TARDIS 内部维度本身很小（控制室约 9×11），半径 6 足以把整个房间
-     * 连周边一起铺完，进门基本无感。
+     * <p>TARDIS 内部维度很小（控制室约 9×11），2 已覆盖整间房连周边。
+     * {@link #tierRadius} 对它三档自然塌缩成 2——内饰流不参与扩圈。
      */
-    public static final int TARDIS_PRELOAD_RADIUS = 6;
+    public static final int TARDIS_PRELOAD_RADIUS = 2;
+
+    // ============================================================
+    // 分档扩圈
+    // ============================================================
+    // 触发时只铺最小档，玩家走近逐级扩，贴脸补满。站着不动的玩家只驻留
+    // 25 块（原全量 81+），传送帧的 section 编译、GPU 网格、prepared level
+    // 驻留全部等比缩小；扩圈靠 StpChunkPump 的 MARKED 去重，只补新环不重发。
+
+    /** 远档半径：触发（{@link #PRELOAD_DISTANCE}）时立即铺设的范围。门景够用，25 块约 0.3 秒铺完。 */
+    public static final int TIER_FAR_RADIUS = 2;
+
+    /** 中档半径：玩家走进 {@link #TIER_MID_DISTANCE} 内时补到此处（受满档 clamp）。 */
+    public static final int TIER_MID_RADIUS = 4;
+
+    /** 中档触发距离（格）。 */
+    public static final float TIER_MID_DISTANCE = 16f;
+
+    /**
+     * 满档触发距离（格）。满档尾环的传输时间必须小于玩家跑完这段距离的
+     * 时间：冲刺（5.6 格/秒）跑完 12 格约 2.1 秒，够铺完尾环。多门同屏
+     * 每流分不到满速时，可再上调此值。
+     */
+    public static final float TIER_NEAR_DISTANCE = 12f;
+
+    /**
+     * 距离 → 档位半径。全部 clamp 到 maxRadius（目标维度满档半径），
+     * 因此满档较小的维度（如 TARDIS = 2）各档自然塌缩，无需单独分支。
+     *
+     * @param distance 玩家到门锚点的水平距离（格）
+     * @param maxRadius 目标维度满档半径（WORLD / TARDIS_PRELOAD_RADIUS）
+     * @return 档位半径，至少 1
+     */
+    public static int tierRadius(double distance, int maxRadius) {
+        int r = distance <= TIER_NEAR_DISTANCE ? maxRadius
+                : distance <= TIER_MID_DISTANCE ? Math.min(TIER_MID_RADIUS, maxRadius)
+                : Math.min(TIER_FAR_RADIUS, maxRadius);
+        return Math.max(1, r);
+    }
 
     // ============================================================
     // 发送节流
@@ -55,8 +93,7 @@ public final class StpConfig {
      * <li>太大 → 网络突发，客户端单帧解析过多，掉帧；</li>
      * <li>太小 → 玩家走到门前还没铺完，白等。</li>
      * </ul>
-     * 4 个/tick = 80 个/秒。单个区块包通常几 KB 到几十 KB，即数百 KB/s ~ 数 MB/s，
-     * 对现代连接压力不大，而 289 个区块约 3.6 秒铺完。
+     * 4 个/tick = 80 个/秒。远档 25 块约 0.3 秒、满档 81 块约 1 秒铺完。
      * 多门并存时每条流独立拿这份预算；总闸见 {@link #GLOBAL_SEND_BUDGET_PER_TICK}。
      */
     public static final int CHUNK_SEND_PER_TICK = 4;
@@ -110,7 +147,6 @@ public final class StpConfig {
      */
     public static final int PLAYER_SEND_BUDGET_PER_TICK = CLIENT_APPLY_PER_TICK;
 
-
     /**
      * 等待写入的区块队列上限。超过则丢弃最旧的 ——
      * 积压太多说明网络比主线程快得多，此时保留最新的更有价值。
@@ -127,8 +163,9 @@ public final class StpConfig {
     public static final long CLIENT_APPLY_BUDGET_MS = 6L;
 
     /**
-     * 全量重灌节拍：每 N 轮 reconcile（6s/轮）做一次 clear + 全量 enqueue。
+     * 全量重灌节拍：每 N 轮 reconcile（6s/轮）做一次 clear + 按当前档位全量 enqueue。
      * 兜底两件事：客户端溢出丢块后的补洞、mixin 漏标（理论不存在，防御）。
+     * 注意「全量」指档位内全量——玩家站着不动时重灌的是远档 25 块，不是满档。
      * N=5 → 30s。与 7s 编码缓存 TTL 无冲突：全量轮间隔 30s > TTL，
      * 必然全量重编码，频率从「每 12s 一次」降到「每 30s 一次」。
      */
@@ -141,12 +178,11 @@ public final class StpConfig {
     public static boolean debugLogging = false;
 
     /** 门户 FBO 单边像素上限（显存安全阀）。2048 = 所有 GPU 都保证的纹理尺寸；
-     *  超出需求（4K 窗口贴脸门）被 clamp，表现为极端贴近时略糊。 */
+     * 超出需求（4K 窗口贴脸门）被 clamp，表现为极端贴近时略糊。 */
     public static final int PORTAL_FBO_MAX = 2048;
 
     /** 统一的日志出口。 */
-    private static final org.slf4j.Logger LOGGER =
-            org.slf4j.LoggerFactory.getLogger("doctor_m/STP");
+    private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger("doctor_m/STP");
 
     public static void debug(String format, Object... args) {
         if (debugLogging) LOGGER.info("[STP] " + format, args);

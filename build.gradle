@@ -3,6 +3,10 @@ plugins {
 	id 'maven-publish'
 }
 
+base {
+    archivesName = "doctor_m-next"
+}
+
 fabricApi {
     configureDataGeneration {
         client = true

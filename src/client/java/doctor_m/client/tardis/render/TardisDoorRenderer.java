@@ -25,6 +25,15 @@ import net.minecraft.world.phys.Vec3;
 import java.util.Map;
 import java.util.WeakHashMap;
 
+/**
+ * 门渲染器。
+ *
+ * <h2>模型加载</h2>
+ * 本类每帧向 {@link BedrockRenderPipeline} 请求几何 / 动画，后者经
+ * {@code BedrockCache} 查询。命中是纯内存读；首次 miss 会在渲染线程
+ * 同步做磁盘 IO。消除首帧卡顿的职责在调用方：{@code TardisAppearancePlugin}
+ * 重载完成时应调用 {@code BedrockCache.preload} 预热本批外观的资源。
+ */
 public class TardisDoorRenderer
         implements BlockEntityRenderer<TardisDoorBlockEntity, TardisDoorRenderState> {
 
@@ -37,6 +46,10 @@ public class TardisDoorRenderer
      * 也不会出现"不同维度的门恰好同坐标 → 共用一份动画状态"的串台。
      * 旧版用 BlockPos 作键 + {@code (nowMs & 0x1FF) == 0} 这个几乎命中不了的
      * 清理条件，地图只增不减。
+     *
+     * <p><b>仅渲染线程访问</b>：{@code extractRenderState} 当前由 vanilla 在
+     * 单一线程调用，因此 {@code WeakHashMap} 与 {@code lastSweepMs} 无同步。
+     * 若将来 extract 被并行化，这里必须换成并发结构。
      */
     private static final Map<TardisDoorBlockEntity, AnimState> ANIM_STATES = new WeakHashMap<>();
     /** 上次清理时间（毫秒）。 */
@@ -63,7 +76,11 @@ public class TardisDoorRenderer
         BlockEntityRenderer.super.extractRenderState(
                 be, state, partialTicks, cameraPos, breakProgress);
 
-        state.appearanceId = be.getAppearance();
+        Identifier appId = be.getAppearance();
+        state.appearanceId = appId;
+        // appearance 存进 RenderState：submit 同帧复用，免去第二次 registry 查询。
+        state.appearance = appId == null ? null : TardisAppearanceRegistry.get(appId);
+
         state.open = be.isOpen();
         state.exterior = be.isExterior();
         state.fadeAlpha = be.getFadeAlpha();
@@ -117,10 +134,7 @@ public class TardisDoorRenderer
 
     private void submitDoorBody(TardisDoorRenderState state, PoseStack poseStack,
                                 SubmitNodeCollector collector) {
-        Identifier appId = state.appearanceId;
-        if (appId == null) return;
-
-        TardisAppearance app = TardisAppearanceRegistry.get(appId);
+        TardisAppearance app = state.appearance;
         if (app == null) return;
 
         TardisAsset asset = state.exterior ? app.exterior() : app.interior();

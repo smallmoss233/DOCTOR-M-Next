@@ -14,35 +14,31 @@ import org.slf4j.LoggerFactory;
 
 import java.io.Reader;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 基岩版几何 / 动画的按需缓存（<b>客户端专属</b>）。
  *
- * <h2>为什么在客户端源集</h2>
- * 它读的是客户端资源管理器，只服务渲染。旧版把它放在双端通用的 {@code src/main}
- * 里，同时又提供服务端入口，于是同一份静态 map 被客户端重载线程与服务端逻辑
- * 共同读写 —— 在集成服务器上就是一个真实的竞态。边界划在源集上，这类问题
- * 不会再出现。
- *
- * <h2>惰性加载取代预加载</h2>
- * 旧版在资源重载时扫描全部外观并预读资源，隐含依赖"外观注册表必须先于本缓存
- * 完成重载"，而两者的重载时机分属不同 Fabric 回调，顺序并无保证。现在改为首次
- * 请求时读取，监听器只负责清空，顺序依赖消失。
+ * <h2>线程契约</h2>
+ * 查询方法（{@link #geometry} / {@link #animation} / {@link #animations}）
+ * 命中缓存时是纯内存读，可在渲染线程调用。<b>未命中时会在调用线程同步做磁盘
+ * IO + JSON 解析</b>——因此不能在渲染线程首次触发加载。消除首帧卡顿的职责在
+ * 调用方：在资源进入视距之前用 {@link #preload(Collection, Collection)} 预热。
  *
  * <h2>失败可诊断</h2>
  * 加载失败不再只是"打一行日志然后模型凭空消失"，而是记录在案，可用
  * {@link #report()} 与 {@link #warmUp(Identifier, Identifier, String...)} 查询。
- *
- * <h2>与模组解耦</h2>
- * 本类属于技术库，不携带任何模组命名空间：日志来源走类名，重载监听器的
- * Fabric ID 由调用方通过 {@link #register(Identifier)} 提供。
+ * 负缓存（失败集）的生命周期 = 两次资源重载之间：资源包补上文件后，重载会
+ * 清空它，不需要其他失效机制。
  */
 public final class BedrockCache {
 
@@ -51,12 +47,6 @@ public final class BedrockCache {
 
     private BedrockCache() {}
 
-    /**
-     * 生产使用的坐标定式（含 cube 的固定 {@code XYZ} 定序）。
-     *
-     * <p>定序与几何镜像、动画转换一起固定在 {@link BedrockAxes#DEFAULT}，
-     * 不再按模型区分。
-     */
     private static final BedrockAxes BASE_AXES = BedrockAxes.DEFAULT;
 
     // ============================================================
@@ -68,7 +58,8 @@ public final class BedrockCache {
     private static final Map<Identifier, Map<String, BedrockAnimationModel.Animation>> ANIMATIONS =
             new ConcurrentHashMap<>();
 
-    /** 已确认不可用的资源，避免每帧重复读取并重复刷日志。 */
+    /** 已确认不可用的资源，避免每帧重复读取并重复刷日志。
+     * 生命周期 = 两次资源重载之间（见类头）。 */
     private static final Set<Identifier> FAILED_GEOMETRY = ConcurrentHashMap.newKeySet();
     private static final Set<Identifier> FAILED_ANIMATION = ConcurrentHashMap.newKeySet();
 
@@ -77,6 +68,9 @@ public final class BedrockCache {
 
     /**
      * 取几何体。未加载且未被判定为失败时，尝试即时从客户端资源包读取。
+     *
+     * <p><b>线程契约</b>：命中缓存是纯内存读；miss 会在调用线程同步加载。
+     * 渲染线程路径应先用 {@link #preload(Collection, Collection)} 预热。
      *
      * @return 几何体；不可用时返回 {@code null}，调用方应跳过渲染而不是抛异常
      */
@@ -91,18 +85,31 @@ public final class BedrockCache {
     }
 
     /**
-     * 取动画。与 {@link #geometry} 同为按需加载。
+     * 取动画片段。与 {@link #geometry} 同为按需加载（线程契约相同）。
+     *
+     * <p>内联了 {@link #animations} 的命中路径：本方法在渲染热路径上被每帧、
+     * 每个动画通道调用，少一层方法调用与一次失败集查询。
      *
      * @return 动画片段；不存在时返回 {@code null}
      */
     public static BedrockAnimationModel.Animation animation(Identifier id, String animName) {
         if (id == null || animName == null) return null;
 
-        Map<String, BedrockAnimationModel.Animation> map = animations(id);
+        Map<String, BedrockAnimationModel.Animation> map = ANIMATIONS.get(id);
+        if (map == null) {
+            if (FAILED_ANIMATION.contains(id)) return null;
+            map = loadAnimations(id);
+        }
         return map == null ? null : map.get(animName);
     }
 
-    /** 取某个动画文件的全部片段；不可用时返回 null。 */
+    /**
+     * 取某个动画文件的全部片段；不可用时返回 null。
+     *
+     * <p>返回的是<b>缓存内部只读视图</b>，调用方不得修改；需要快照请自行拷贝。
+     * 用内部引用而非 {@code Map.copyOf} 是刻意的——本方法可能在渲染热路径上
+     * 被调用，逐帧拷贝整张表代价过高。
+     */
     public static Map<String, BedrockAnimationModel.Animation> animations(Identifier id) {
         if (id == null) return null;
 
@@ -113,16 +120,38 @@ public final class BedrockCache {
         return loadAnimations(id);
     }
 
+    /**
+     * 批量预热：一次性加载一组几何 / 动画资源，把数据灌进缓存。
+     *
+     * <p><b>建议在后台线程调用</b>——内部做磁盘 IO + JSON 解析。典型调用点：
+     * 资源重载监听器完成后的后台线程（把当前在用的模型集合灌一遍），或
+     * 预传送阶段（玩家靠近门之前）按该外观用到的资源批量加载。
+     *
+     * <p>与 {@link #warmUp} 的区别：warmUp 面向"检查 + 报告问题"，本方法面向
+     * "把数据灌进缓存"，不构造诊断列表。失败资源照常进负缓存，不会重复 IO。
+     *
+     * <p>并发 miss 可能重复解析一次同一资源（两个线程同时未命中），结果幂等。
+     *
+     * @param geometries 要预热的几何体 ID；null 表示跳过
+     * @param animations 要预热的动画文件 ID；null 表示跳过
+     */
+    public static void preload(Collection<Identifier> geometries,
+                               Collection<Identifier> animations) {
+        if (geometries != null) {
+            for (Identifier id : geometries) geometry(id);
+        }
+        if (animations != null) {
+            for (Identifier id : animations) animations(id);
+        }
+    }
+
     // ============================================================
     //                        加载
     // ============================================================
 
     private static BedrockGeometryModel loadGeometry(Identifier id) {
         ResourceManager rm = resourceManager();
-        if (rm == null) {
-            // 资源管理器尚未就绪。不要标记为失败，下次请求再试。
-            return null;
-        }
+        if (rm == null) return null; // 资源管理器尚未就绪，下次再试
 
         JsonObject json = loadJson(rm, id);
         if (json == null) {
@@ -138,7 +167,6 @@ public final class BedrockCache {
         }
 
         if (!diag.isClean()) {
-            // "能渲染但有问题"是最需要被看见的一类情况，旧版在这里完全静默。
             DIAGNOSTICS.put(id, diag.summary());
             LOGGER.warn("[bedrock] geometry {} parsed with issues: {}", id, diag.summary());
         }
@@ -168,7 +196,6 @@ public final class BedrockCache {
             LOGGER.warn("[bedrock] animation {} parsed with issues: {}", id, diag.summary());
         }
         if (parsed.isEmpty()) {
-            // 空表也要入缓存：这是"文件存在但没有动画片段"，不该反复重读。
             LOGGER.warn("[bedrock] animation {} contains no animations", id);
         }
 
@@ -182,7 +209,6 @@ public final class BedrockCache {
         LOGGER.warn("[bedrock] geometry {} unavailable: {}", id, reason);
     }
 
-    /** 客户端资源管理器；不可用时返回 null。 */
     private static ResourceManager resourceManager() {
         Minecraft mc = Minecraft.getInstance();
         return mc == null ? null : mc.getResourceManager();
@@ -192,7 +218,7 @@ public final class BedrockCache {
     //                        诊断
     // ============================================================
 
-    /** 一次加载报告的快照，用于排查"模型 / 动画没出来"。 */
+    /** 一次加载报告的快照（集合按 toString 排序，便于日志对比）。 */
     public record Report(int geometryCount, int animationCount,
                          Set<Identifier> failedGeometry,
                          Set<Identifier> failedAnimation,
@@ -226,11 +252,14 @@ public final class BedrockCache {
 
     /** 取当前缓存与诊断的快照。 */
     public static Report report() {
+        Comparator<Identifier> byStr = Comparator.comparing(Identifier::toString);
+        Set<Identifier> fg = new TreeSet<>(byStr); fg.addAll(FAILED_GEOMETRY);
+        Set<Identifier> fa = new TreeSet<>(byStr); fa.addAll(FAILED_ANIMATION);
         return new Report(
                 GEOMETRY.size(),
                 ANIMATIONS.size(),
-                Set.copyOf(FAILED_GEOMETRY),
-                Set.copyOf(FAILED_ANIMATION),
+                Collections.unmodifiableSet(fg),
+                Collections.unmodifiableSet(fa),
                 Collections.unmodifiableMap(new LinkedHashMap<>(DIAGNOSTICS)));
     }
 
@@ -277,13 +306,10 @@ public final class BedrockCache {
     /**
      * 注册资源重载监听器。
      *
-     * <p>监听器只清空缓存与失败标记；真正的读取推迟到首次请求，
-     * 因此不再依赖"外观注册表已先完成重载"这一隐式前提。
+     * <p>监听器只清空缓存与失败标记；真正的读取推迟到首次请求（或调用方
+     * {@link #preload} 的时机）。
      *
      * <p><b>Fabric ID 由调用方提供</b>：本类是技术库，不自带模组命名空间。
-     * 通常调用方传入 {@code Identifier.fromNamespaceAndPath("<modid>", "tardis_bedrock")}
-     * 之类的稳定 ID；同一模组内多次调用请用同一个 ID，重复注册会由 Fabric
-     * 自身去重（相同 ID 的 listener 只保留一个）。
      *
      * @param reloadListenerId 该监听器的 Fabric 全局 ID，非 null
      */

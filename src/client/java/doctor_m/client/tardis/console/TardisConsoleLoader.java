@@ -9,6 +9,7 @@ import doctor_m.tardis.console.control.ControlConfig;
 import doctor_m.tardis.console.control.ControlType;
 import doctor_m.tardis.console.control.ControlTypes;
 import doctor_m.tardis.console.control.TierMode;
+import mosslib.core.bedrock.BedrockCache;
 import net.fabricmc.fabric.api.resource.ResourceManagerHelper;
 import net.fabricmc.fabric.api.resource.SimpleSynchronousResourceReloadListener;
 import net.minecraft.core.Direction;
@@ -21,10 +22,19 @@ import org.slf4j.LoggerFactory;
 
 import java.io.Reader;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * 扫描 assets/doctor_m/tardis/console/*.json 并填充 TardisConsoleRegistry。
+ *
+ * <h2>BedrockCache 预热</h2>
+ * 注册表刷新后，本批外观用到的几何 / 动画会交给后台线程灌入
+ * {@link BedrockCache}。渲染器每帧向缓存查询，命中是纯内存读；首次 miss
+ * 会在渲染线程同步做磁盘 IO（见 {@link BedrockCache} 类头的线程契约）。
+ * 在这里提前加载，控制台首次进入视距时即可全命中。
  */
 public final class TardisConsoleLoader {
 
@@ -69,7 +79,36 @@ public final class TardisConsoleLoader {
                         }
 
                         TardisConsoleRegistry.setAll(Map.copyOf(loaded));
+                        warmUpBedrock(loaded);
                     }
+                });
+    }
+
+    /**
+     * 把一批外观用到的几何 / 动画交给后台线程灌入 {@link BedrockCache}。
+     *
+     * <p>本方法是<b>尽力而为</b>：只负责"让首次渲染时尽量命中"，即便因资源
+     * 管理器时序、后台线程调度等原因没灌进去，最坏也只是退化为首次可见时同步
+     * 加载（即未预热前的现状），不会更糟。
+     *
+     * <p>后台线程：{@link BedrockCache#preload} 内部逐条加载，已缓存的跳过。
+     * 多次重载触发的并发预热彼此独立且幂等，无需串行化。
+     */
+    private static void warmUpBedrock(Map<Identifier, TardisConsoleAppearance> appearances) {
+        if (appearances.isEmpty()) return;
+
+        Set<Identifier> geos = new HashSet<>();
+        Set<Identifier> anims = new HashSet<>();
+        for (TardisConsoleAppearance a : appearances.values()) {
+            if (a.geometry() != null) geos.add(a.geometry());
+            if (a.animation() != null) anims.add(a.animation());
+        }
+        if (geos.isEmpty() && anims.isEmpty()) return;
+
+        CompletableFuture.runAsync(() -> BedrockCache.preload(geos, anims))
+                .exceptionally(t -> {
+                    LOGGER.warn("bedrock preload failed", t);
+                    return null;
                 });
     }
 

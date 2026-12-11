@@ -15,7 +15,6 @@ import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
 import net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider;
 import net.minecraft.client.renderer.feature.ModelFeatureRenderer;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
-import net.minecraft.resources.Identifier;
 import net.minecraft.util.Util;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
@@ -30,9 +29,13 @@ import java.util.WeakHashMap;
  * 所有几何 / 动画 / 变换逻辑都在 {@link BedrockRenderPipeline} 里。
  *
  * <h2>控件动画</h2>
- * 除了 idle，控制台上的每个控件实体（{@link doctor_m.tardis.console.control.ConsoleControlEntity}）
- * 还可以驱动它绑定的骨骼。overrides 表在 {@link #extractRenderState} 里组装
- * （那里能拿到 BE），在 {@link #submit} 里传给 {@link BedrockRenderPipeline}。
+ * 除了 idle，控制台上的每个控件实体还可以驱动它绑定的骨骼。overrides 表在
+ * {@link #extractRenderState} 里组装，随 RenderState 交给 {@link #submit}。
+ *
+ * <h2>模型加载</h2>
+ * 本类每帧向 {@link BedrockCache} 查询几何 / 动画。命中缓存是纯内存读；但
+ * 首次 miss 会在渲染线程同步做磁盘 IO。消除首帧卡顿的职责在调用方：应在
+ * 控制台首次进入视距之前用 {@link BedrockCache#preload} 预热该外观的资源。
  */
 public class TardisConsoleRenderer
         implements BlockEntityRenderer<TardisConsoleBlockEntity, TardisConsoleRenderState> {
@@ -42,6 +45,10 @@ public class TardisConsoleRenderer
      *
      * <p>键用 BE 弱引用：方块实体卸载回收时条目随之消失，不会像旧的
      * BlockPos 键那样无限增长；顺带修掉"不同维度同坐标控制台共用 idle 相位"。
+     *
+     * <p><b>仅渲染线程访问</b>：{@code extractRenderState} 当前由 vanilla 在
+     * 单一线程调用，因此下面的 {@code WeakHashMap} 与 {@code lastSweepMs}
+     * 没有同步。若将来 extract 被并行化，这里必须换成并发结构。
      */
     private static final Map<TardisConsoleBlockEntity, IdleState> IDLE_STATES = new WeakHashMap<>();
     private static long lastSweepMs;
@@ -92,8 +99,10 @@ public class TardisConsoleRenderer
 
         state.idleElapsedSec = (nowNs - idle.startNs) / 1_000_000_000f;
 
-        // ---- 控件动画 overrides ----
+        // ---- 外观 + 控件动画 overrides ----
+        // appearance 存进 RenderState：submit 同帧复用，免去第二次 registry 查询。
         TardisConsoleAppearance ca = TardisConsoleRegistry.get(be.getAppearanceId());
+        state.appearance = ca;
         if (ca != null) {
             Map<String, BedrockAnimationModel.Animation> clips =
                     BedrockCache.animations(ca.animation());
@@ -106,10 +115,7 @@ public class TardisConsoleRenderer
     @Override
     public void submit(TardisConsoleRenderState state, PoseStack poseStack,
                        SubmitNodeCollector collector, CameraRenderState camera) {
-        Identifier appId = state.appearanceId;
-        if (appId == null) return;
-
-        TardisConsoleAppearance ca = TardisConsoleRegistry.get(appId);
+        TardisConsoleAppearance ca = state.appearance;
         if (ca == null) return;
 
         BedrockModelRef ref = BedrockRenderPipeline.resolve(ca.geometry(), ca.texture());
@@ -121,7 +127,7 @@ public class TardisConsoleRenderer
         BedrockRenderPipeline.render(
                 poseStack, collector, ref,
                 sa.anim(), sa.time(),
-                state.controlOverrides,                                                     // ← 新增
+                state.controlOverrides,
                 state.facing, ca.modelFacing(),
                 ca.offsetX(), ca.offsetY(), ca.offsetZ(), ca.scale(),
                 state.lightCoords,

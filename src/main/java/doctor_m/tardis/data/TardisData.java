@@ -321,6 +321,10 @@ public final class TardisData {
         setTier(ControlTypes.PARKING_BRAKE.id(), value ? 1 : 0);
     }
 
+    public boolean stabilizer() {
+        return tier(ControlTypes.STABILIZER.id()) > 0;
+    }
+
     public int coordStep() {
         int tier = Math.max(0, Math.min(tier(ControlTypes.COORD_STEP.id()),
                 IncrementBehavior.STEP_PER_TIER.length - 1));

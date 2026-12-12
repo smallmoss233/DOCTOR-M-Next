@@ -1,5 +1,6 @@
 package doctor_m.tardis;
 
+import doctor_m.tardis.console.control.behavior.ControlConstraints;
 import doctor_m.tardis.stp.StpServerState;
 import doctor_m.tardis.console.control.ConsoleControlEntity;
 import doctor_m.tardis.console.control.ControlTypes;
@@ -234,6 +235,7 @@ public final class TardisManager {
     }
 
     public static void setControlTier(MinecraftServer server, TardisData data, String typeId, int tier) {
+        tier = ControlConstraints.clamp(data, typeId, tier);
         data.setTier(typeId, tier);
         getRegistry(server).setDirty();
         ServerLevel interior = getInteriorLevel(server, data);

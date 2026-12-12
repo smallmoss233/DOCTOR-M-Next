@@ -34,6 +34,10 @@ import java.util.function.Consumer;
  * <p>右键地面 → 目的地 = 点击面那格；潜行右键 → 目的地 = 脚下；
  * 潜行右键控制台方块 → 绑定这台 TARDIS（UUID 存 CUSTOM_DATA）。
  * 不能召回进它自己的内部维度。
+ *
+ * <p>召回 = 目的地 → 松驻车制动 → 开稳定器 → 手刹锁顶 → 满油门（被稳定器封顶）
+ * → 起飞。所有控件写入走 {@link TardisManager#setControlTier}（数据 + 杆动画同步），
+ * 稳定器的不变量（油门上限 / 手刹只紧不松）由咽喉钳子 ControlConstraints 兜底。
  */
 public class StattenheimRemoteItem extends Item {
 
@@ -63,21 +67,24 @@ public class StattenheimRemoteItem extends Item {
     public InteractionResult useOn(UseOnContext ctx) {
         Player player = ctx.getPlayer();
         if (player == null) return InteractionResult.PASS;
+
         Level level = ctx.getLevel();
-        if (level.isClientSide()) return InteractionResult.SUCCESS;   // ★ 字段私有化 → isClientSide()；客户端挥手+预测成功
+        if (level.isClientSide()) return InteractionResult.SUCCESS; // 客户端：挥手+预测成功
+
         if (!(level instanceof ServerLevel server)) return InteractionResult.PASS;
 
         // 潜行 + 点的是控制台方块 → 绑定（别的方块不认）
-        if (player.isShiftKeyDown()
-                && level.getBlockState(ctx.getClickedPos()).getBlock() instanceof TardisConsoleBlock) {
+        if (player.isShiftKeyDown() && level.getBlockState(ctx.getClickedPos()).getBlock() instanceof TardisConsoleBlock) {
             return tryBind(player, ctx.getItemInHand(), server);
         }
 
         BlockPos dest = player.isShiftKeyDown()
-                ? player.blockPosition()                                 // 潜行：脚下
-                : ctx.getClickedPos().relative(ctx.getClickedFace());   // 点击面那格
+                ? player.blockPosition()                                   // 潜行：脚下
+                : ctx.getClickedPos().relative(ctx.getClickedFace());      // 点击面那格
+
         return launch(player, ctx.getItemInHand(), server, level.dimension(), dest)
-                ? InteractionResult.SUCCESS : InteractionResult.FAIL;
+                ? InteractionResult.SUCCESS
+                : InteractionResult.FAIL;
     }
 
     private InteractionResult tryBind(Player player, ItemStack stack, ServerLevel level) {
@@ -91,11 +98,18 @@ public class StattenheimRemoteItem extends Item {
         return InteractionResult.SUCCESS;
     }
 
-    /** 召回：目的地 → 松驻车制动 → 满油门 → 起飞 */
+    /**
+     * 召回：目的地 → 松驻车制动 → 开稳定器 → 手刹锁顶 → 满油门（被稳定器封顶）→ 起飞。
+     *
+     * <p>写入顺序是契约的一部分：先开稳定器（1），咽喉钳子对后续写入才开始咬合；
+     * 然后手刹锁顶（2）、油门拉满（3）。就算 setControlTier 内部还会触发行为回调，
+     * 各步全部幂等——重复压一遍结果一样。
+     */
     private boolean launch(Player player, ItemStack stack, ServerLevel level,
                            ResourceKey<Level> destDim, BlockPos dest) {
         UUID id = getBoundId(stack);
         if (id == null) { msg(player, "doctor_m.item.stattenheim.unbound"); return false; }
+
         TardisData data = TardisManager.get(level.getServer(), id);
         if (data == null) { msg(player, "doctor_m.item.stattenheim.gone"); return false; }
 
@@ -104,25 +118,40 @@ public class StattenheimRemoteItem extends Item {
             msg(player, "doctor_m.item.stattenheim.self_interior");
             return false;
         }
-
         if (data.state().isFlightPhase()) { msg(player, "doctor_m.item.stattenheim.busy"); return false; }
 
         TardisManager.setDestination(level.getServer(), data, destDim, dest);
-        data.setParkingBrake(false);                                    // 松驻车制动
-        data.setThrottle(ControlTypes.THROTTLE.defaultTiers() - 1);    // 油门拉满
-        if (data.state() == TardisState.STANDBY && !TardisManager.startTakeoff(level.getServer(), data)) {
+        data.setParkingBrake(false); // 松驻车制动（起飞前置条件）
+
+        // 1) 开稳定器——写意图 1，广播让稳定器杆动起来
+        TardisManager.setControlTier(level.getServer(), data, ControlTypes.STABILIZER.id(), 1);
+
+        // 2) 手刹锁到顶——稳定器语义（只紧不松）的初始状态。
+        //    之后咽喉钳子保证：稳定器开着时，任何写入者都松不了它。
+        TardisManager.setControlTier(level.getServer(), data,
+                ControlTypes.HANDBRAKE.id(), ControlTypes.HANDBRAKE.defaultTiers() - 1);
+
+        // 3) “拉满”油门——写的是意图（满档），咽喉钳子把实际值封在稳定器上限。
+        //    遥控器不需要知道 STABILIZER_CAP 是几：改常量这里自动跟随。
+        TardisManager.setControlTier(level.getServer(), data,
+                ControlTypes.THROTTLE.id(), ControlTypes.THROTTLE.defaultTiers() - 1);
+
+        if (data.state() == TardisState.STANDBY
+                && !TardisManager.startTakeoff(level.getServer(), data)) {
             msg(player, "doctor_m.item.stattenheim.fail");
             return false;
         }
         TardisManager.getRegistry(level.getServer()).setDirty();
-        player.sendSystemMessage(Text.tr("doctor_m.item.stattenheim.launched",
-                dest.getX(), dest.getY(), dest.getZ()));               // ★ displayClientMessage → sendSystemMessage
-        // TODO 音效钩子：起飞声/呼啸声以后加这
+
+        player.sendSystemMessage(
+                Text.tr("doctor_m.item.stattenheim.launched", dest.getX(), dest.getY(), dest.getZ()));
+        player.sendSystemMessage(Text.tr("doctor_m.item.stattenheim.stabilizer_on")
+                .withStyle(ChatFormatting.AQUA));
         return true;
     }
 
     private static void msg(Player player, String key) {
-        player.sendSystemMessage(Text.tr(key));                        // ★ 普通聊天消息（测试期反而方便截图）
+        player.sendSystemMessage(Text.tr(key)); // 普通聊天消息（测试期反而方便截图）
     }
 
     // ---------- 悬停信息 ----------
@@ -134,7 +163,7 @@ public class StattenheimRemoteItem extends Item {
         textConsumer.accept(id == null
                 ? Text.tr("item.doctor_m.stattenheim_remote.tooltip.unbound").withStyle(ChatFormatting.GRAY)
                 : Text.tr("item.doctor_m.stattenheim_remote.tooltip.bound", id.toString()).withStyle(ChatFormatting.AQUA));
-        textConsumer.accept(Text.tr("item.doctor_m.stattenheim_remote.tooltip.hint").withStyle(ChatFormatting.DARK_GRAY));
+        textConsumer.accept(Text.tr("item.doctor_m.stattenheim_remote.tooltip.hint")
+                .withStyle(ChatFormatting.DARK_GRAY));
     }
-
 }

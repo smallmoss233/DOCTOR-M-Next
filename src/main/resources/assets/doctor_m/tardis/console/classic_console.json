@@ -27,6 +27,11 @@
       "type": "landing_facing",
       "tiers": 4,
       "animation": "animation.console.landing_facing"
+    },
+    "稳定器": {
+      "type": "stabilizer",
+      "tiers": 2,
+      "animation": "animation.console.stabilizer"
     }
   }
 }

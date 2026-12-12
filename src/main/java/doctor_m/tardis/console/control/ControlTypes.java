@@ -70,6 +70,11 @@ public final class ControlTypes {
             new ControlType("landing_facing", 4, 0.6f, TierMode.CYCLE)
                     .behavior(new LandingFacingBehavior()));
 
+    /** 稳定器：2 档开关。开启 = 手刹拉到顶且锁死，油门封顶第三档。 */
+    public static final ControlType STABILIZER = register(
+            new ControlType("stabilizer", 2, 0.4f, TierMode.CLAMP)
+                    .behavior(new StabilizerBehavior()));
+
     /** 拉杆：常见 2 档短行程。 */
     public static final ControlType LEVER = register(
             new ControlType("lever", 2, 0.5f, TierMode.CLAMP));

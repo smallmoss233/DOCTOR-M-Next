@@ -3,11 +3,14 @@ package doctor_m.tardis.flight;
 import doctor_m.register.DMSounds;
 import doctor_m.tardis.TardisManager;
 import doctor_m.tardis.console.control.behavior.LandingFacingBehavior;
+import doctor_m.tardis.console.control.behavior.StabilizerBehavior;
 import doctor_m.tardis.data.TardisData;
 import doctor_m.tardis.data.TardisState;
 import doctor_m.tardis.door.TardisDoorManager;
+import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 
 /**
@@ -70,15 +73,19 @@ public final class TardisFlight {
     }
 
     /** 每个 tick 朝目的地推进一次（同一维度内才移动）。 */
-    private static void tickMovement(MinecraftServer server, TardisData data) {
+    /**
+     * 每个 tick 朝目的地推进一次（同一维度内才移动）。
+     *
+     * @return 是否已抵达目的地（含本 tick 刚走到位）。
+     *         速度为 0 / 无目的地 / 跨维度未移动 → false。
+     */
+    private static boolean tickMovement(MinecraftServer server, TardisData data) {
         double speed = speedOf(data.throttle(), data.handbrake());
-        if (speed <= 0) return;
-        if (!data.hasDestination()) return;
-        if (!data.exteriorDim().equals(data.targetDim())) return;
-
+        if (speed <= 0) return false;
+        if (!data.hasDestination()) return false;
+        if (!data.exteriorDim().equals(data.targetDim())) return false;
         BlockPos current = data.exteriorPos();
         BlockPos target = data.targetPos();
-
         double fromX = current.getX() + 0.5;
         double fromY = current.getY() + 0.5;
         double fromZ = current.getZ() + 0.5;
@@ -86,18 +93,18 @@ public final class TardisFlight {
         double dy = (target.getY() + 0.5) - fromY;
         double dz = (target.getZ() + 0.5) - fromZ;
         double distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
-        if (distance < 1e-4) return;
-
+        if (distance < 1e-4) return true;   // ★ 已停在目的地
         // 一步走到位，或按航速朝目标走。用标量算，避免每 tick 给每台飞行中的
         // TARDIS 分配一串 Vec3。
         double scale = (distance <= speed) ? 1.0 : speed / distance;
-
         BlockPos nextPos = BlockPos.containing(
-                fromX + dx * scale, fromY + dy * scale, fromZ + dz * scale);
-
+                fromX + dx * scale,
+                fromY + dy * scale,
+                fromZ + dz * scale);
         if (!nextPos.equals(current)) {
             data.setExterior(data.exteriorDim(), nextPos, data.exteriorFacing());
         }
+        return data.exteriorPos().equals(target);   // ★ 本 tick 刚抵达
     }
 
     // =========================================================
@@ -174,9 +181,21 @@ public final class TardisFlight {
         TardisManager.getRegistry(server).setDirty();
     }
 
-    /** 飞行：推进位移、按油门决定降落、循环播放飞行音效。 */
+    /** 飞行：推进位移、稳定器抵达自动降落、按油门决定降落、循环播放飞行音效。 */
     private static void tickFlying(MinecraftServer server, TardisData data, int remaining) {
-        tickMovement(server, data);
+        boolean arrived = tickMovement(server, data);
+
+        // ★ 稳定器自动降落：抵达目的地 → 直接进 LANDING。
+        //   MAT 音效 / 罗盘朝向（applyDestination）/ 400t 倒计时全部复用 startLanding。
+        if (arrived && StabilizerBehavior.isActive(data)) {
+            startLanding(server, data);
+            TardisManager.getRegistry(server).setDirty();
+            TardisFlightEffects.broadcastInteriorMessage(server, data,
+                    Component.translatable("message.doctor_m.stabilizer.auto_landing")
+                            .withStyle(ChatFormatting.AQUA));
+            return;   // ★ 必须立刻 return：下面的 setStateTicks(remaining) 会把
+            //   刚设好的 400t 降落倒计时覆盖成飞行音效的 50t 计时！
+        }
 
         // 油门归零 → 立即降落（不等倒计时）
         if (data.throttle() == 0) {
@@ -184,7 +203,6 @@ public final class TardisFlight {
             TardisManager.getRegistry(server).setDirty();
             return;
         }
-
         if (remaining > 0) {
             data.setStateTicks(remaining);
             return;

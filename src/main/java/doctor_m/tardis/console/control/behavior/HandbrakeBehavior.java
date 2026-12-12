@@ -4,6 +4,8 @@ import doctor_m.tardis.console.control.ClickType;
 import doctor_m.tardis.console.control.ConsoleControlEntity;
 import doctor_m.tardis.console.control.ControlBehavior;
 import doctor_m.tardis.data.TardisData;
+import net.minecraft.ChatFormatting;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import org.jetbrains.annotations.Nullable;
@@ -19,6 +21,10 @@ import org.jetbrains.annotations.Nullable;
  * </pre>
  *
  * <p>任何状态都可以操作（落地时预设、飞行中随时拉紧），只写状态不触发事件。
+ *
+ * <p>稳定器开启时（{@link StabilizerBehavior#isActive}）<b>只许紧不许松</b>：
+ * 任何把档位往下拉的点击被夹回当前档（见 {@link #limitTargetTier}）；
+ * 稳定器开启那一刻手刹会被程序拉到顶。
  */
 public final class HandbrakeBehavior implements ControlBehavior {
 
@@ -27,5 +33,18 @@ public final class HandbrakeBehavior implements ControlBehavior {
                               @Nullable ServerPlayer player,
                               ClickType click, int oldTier, int newTier) {
         data.setHandbrake(newTier);
+    }
+
+    @Override
+    public int limitTargetTier(TardisData data, @Nullable ServerPlayer player, ClickType click,
+                               int oldTier, int targetTier) {
+        if (StabilizerBehavior.isActive(data) && targetTier < oldTier) {
+            if (player != null) {
+                player.sendOverlayMessage(Component.translatable("message.doctor_m.stabilizer.handbrake_locked")
+                        .withStyle(ChatFormatting.GOLD));
+            }
+            return oldTier;   // 顶回当前档 → handler 判无变化 → 不播动画
+        }
+        return targetTier;
     }
 }

@@ -88,13 +88,19 @@ public final class ConsoleControlHandler {
         if (!behavior.canInteract(player, entity, data)) return;
 
         // 5. 计算新档位 —— 以 TARDIS 全局档位表为准，实体只是视图
-        //    （多台控制台的同类控件共享同一档位，见 TardisData#controlTiers）
         String typeId = config.type().id();
         int oldTier = data.tier(typeId);
         int maxTier = config.tiers() - 1;
-        int newTier = nextTier(oldTier, maxTier, config.tierMode(), type);
+        int target = nextTier(oldTier, maxTier, config.tierMode(), type);
 
-        // 6. 无变化 → 不播动画不触发（到顶再右键的行为）
+        // 5.5 目标档位夹取钩子
+        int newTier = behavior.limitTargetTier(data, player, type, oldTier, target);
+
+        if (newTier != target) {
+            TardisManager.setControlTier(server, data, typeId, newTier);
+        }
+
+        // 6. 无变化 → 不播动画不触发
         if (newTier == oldTier) return;
 
         // 7. 写全局档位 + 广播到该 TARDIS 内所有同类型控件实体

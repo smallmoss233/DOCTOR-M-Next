@@ -6,6 +6,8 @@ import doctor_m.tardis.console.control.ConsoleControlEntity;
 import doctor_m.tardis.console.control.ControlBehavior;
 import doctor_m.tardis.data.TardisData;
 import doctor_m.tardis.data.TardisState;
+import net.minecraft.ChatFormatting;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -16,20 +18,23 @@ import org.jetbrains.annotations.Nullable;
  *
  * <p>档位同时管两件事：
  * <ul>
- *   <li><b>起飞触发</b>：LANDED 时档位从 0 变正数 → {@link TardisManager#startTakeoff}
- *       （驻车制动拉起时被拦截，见 {@code ParkingBrakeBehavior}）</li>
- *   <li><b>飞行速度</b>：档位写入 {@link TardisData#setThrottle}，
- *       实际航速再被手刹档位折减（见 {@code TardisFlight.speedOf}）</li>
+ * <li><b>起飞触发</b>：LANDED 时档位从 0 变正数 → {@link TardisManager#startTakeoff}
+ * （驻车制动拉起时被拦截，见 {@code ParkingBrakeBehavior}）</li>
+ * <li><b>飞行速度</b>：档位写入 {@link TardisData#setThrottle}，
+ * 实际航速再被手刹档位折减（见 {@code TardisFlight.speedOf}）</li>
  * </ul>
  *
  * <p>档位归零 + 处于 FLYING → 触发降落。
+ *
+ * <p>稳定器开启时封顶 {@link #STABILIZER_CAP} 档（见 {@link #limitTargetTier}）。
  */
 public final class ThrottleBehavior implements ControlBehavior {
 
+    /** 稳定器开启时的油门上限（0 起算的第 3 格；如果你说的「第三档」是从 1 数的，改成 2）。 */
+    public static final int STABILIZER_CAP = 2;
+
     @Override
-    public void onTierChanged(ServerLevel level, TardisData data, ConsoleControlEntity entity,
-                              @Nullable ServerPlayer player,
-                              ClickType click, int oldTier, int newTier) {
+    public void onTierChanged(ServerLevel level, TardisData data, ConsoleControlEntity entity, @Nullable ServerPlayer player, ClickType click, int oldTier, int newTier) {
         MinecraftServer server = level.getServer();
         if (server == null) return;
 
@@ -37,7 +42,7 @@ public final class ThrottleBehavior implements ControlBehavior {
         data.setThrottle(newTier);
 
         // 2. 从 0 → 正数 且处于 LANDED → 触发起飞
-        //    驻车制动拉起时禁止起飞（油门仍然记录，松开制动后按 ParkingBrakeBehavior 处理）
+        // 驻车制动拉起时禁止起飞（油门仍然记录，松开制动后按 ParkingBrakeBehavior 处理）
         if (oldTier == 0 && newTier > 0 && data.state() == TardisState.STANDBY) {
             if (data.parkingBrake()) return;
             TardisManager.startTakeoff(server, data);
@@ -45,10 +50,23 @@ public final class ThrottleBehavior implements ControlBehavior {
         }
 
         // 3. 归零且处于 FLYING → 触发降落
-        //    （FLYING tick 里也会兜底检查，这里只是即时响应，不重复触发）
+        // （FLYING tick 里也会兜底检查，这里只是即时响应，不重复触发）
         if (newTier == 0 && data.state() == TardisState.FLYING) {
             TardisManager.startLanding(server, data);
         }
+    }
+
+    @Override
+    public int limitTargetTier(TardisData data, @Nullable ServerPlayer player, ClickType click,
+                               int oldTier, int targetTier) {
+        if (StabilizerBehavior.isActive(data) && targetTier > STABILIZER_CAP) {
+            if (player != null) {
+                player.sendOverlayMessage(Component.translatable("message.doctor_m.stabilizer.throttle_capped")
+                        .withStyle(ChatFormatting.GOLD));
+            }
+            return STABILIZER_CAP;   // 潜行右键「拉到顶」→ 直接跳到上限而不是原地不动
+        }
+        return targetTier;
     }
 
     @Override

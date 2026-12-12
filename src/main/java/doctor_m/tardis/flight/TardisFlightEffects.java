@@ -7,8 +7,10 @@ import doctor_m.tardis.TardisManager;
 import doctor_m.tardis.data.TardisData;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.level.block.Block;
@@ -59,6 +61,15 @@ public final class TardisFlightEffects {
         }
         if (level.getBlockState(lower.above()).getBlock() instanceof AbstractTardisDoorBlock) {
             level.setBlock(lower.above(), Blocks.AIR.defaultBlockState(), SILENT_FLAGS);
+        }
+    }
+
+    /** 给内饰里的玩家发一条系统聊天消息（如稳定器自动降落通知）。 */
+    public static void broadcastInteriorMessage(MinecraftServer server, TardisData data, Component message) {
+        ServerLevel interior = TardisManager.getInteriorLevel(server, data);
+        if (interior == null) return;
+        for (ServerPlayer player : interior.players()) {
+            player.sendSystemMessage(message);
         }
     }
 

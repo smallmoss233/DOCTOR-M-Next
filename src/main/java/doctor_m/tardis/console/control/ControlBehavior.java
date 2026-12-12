@@ -58,6 +58,29 @@ public interface ControlBehavior {
         return true;
     }
 
+    /**
+     * 目标档位夹取钩子：在 handler 算出新档位之后、写档位表之前，把目标档位
+     * 夹回本控件此刻允许的范围。<b>只在服务端调用。</b>
+     *
+     * <p>夹取后的值若等于 {@code oldTier}，本次点击按「无变化」处理——
+     * 不播动画、不触发 {@link #onTierChanged}（走 handler 的去重闸）。
+     *
+     * <p>典型用途：稳定器开启时手刹只许紧不许松（{@code HandbrakeBehavior}）、
+     * 油门封顶第三档（{@code ThrottleBehavior}）。约束是<b>实时查</b>稳定器档位生效的，
+     * 稳定器一关下一击自动恢复，无需清理。
+     *
+     * @param data 该控件所属的 TARDIS（跨控件约束查它，如 {@code data.stabilizer()}）
+     * @param player 操作者；夹取被挡时可用动作栏反馈（广播类调用可能为 null）
+     * @param click 本次点击类型
+     * @param oldTier 当前档位
+     * @param targetTier 按点击规则（±1 / 拉到顶 / 拉到底）算出的目标档位
+     * @return 夹取后的目标档位；默认原样返回
+     */
+    default int limitTargetTier(TardisData data, @Nullable ServerPlayer player, ClickType click,
+                                int oldTier, int targetTier) {
+        return targetTier;
+    }
+
     /** 空行为：控件只有动画、没有业务。 */
     ControlBehavior NONE = (level, data, entity, player, click, oldTier, newTier) -> {};
 }

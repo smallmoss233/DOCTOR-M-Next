@@ -10,7 +10,12 @@
       "accessor.ClientLevelAccessor",
       "accessor.ClientPacketListenerAccessor",
       "accessor.GameRendererAccessor",
-      "accessor.LevelRendererAccessor"
+      "accessor.LevelRendererAccessor",
+      "accessor.ParticleEngineAccessor",
+      "accessor.ParticleAccessor",
+      "ClientLevelMixin",
+      "CampfireSmokeParticleMixin",
+      "ParticleEngineMixin"
     ],
 	"injectors": {
 		"defaultRequire": 1

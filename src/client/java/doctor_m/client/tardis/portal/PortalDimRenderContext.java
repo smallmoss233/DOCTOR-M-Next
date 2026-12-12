@@ -141,11 +141,9 @@ public final class PortalDimRenderContext {
             ctx = null;
         }
         if (ctx != null) return ctx; // 既有上下文：零分配复用，不受闸门约束
-
         // 新建 = 整套 LevelRenderer + LevelExtractor + ViewArea（主机侧大额分配）。
         // 干旱期拒绝：返回 null，调用方走冻结显示。
         if (!CommitGate.allowHeavyWork()) return null;
-
         ctx = new PortalDimRenderContext(prepared);
         CONTEXTS.put(key, ctx);
         return ctx;
@@ -160,6 +158,7 @@ public final class PortalDimRenderContext {
     private int lastWidth = -1, lastHeight = -1;
     private RenderTarget lastTarget;
     private final LevelExtractor vanillaExtractor;
+
     /** getViewRotationMatrix 的复用槽：Frustum 构造即消费该矩阵，camera.cullFrustum
      * 的全部读方（extractor.extract）在本方法返回前同步跑完，跨门复用安全。 */
     private final Matrix4f scratchViewRot = new Matrix4f();
@@ -168,7 +167,6 @@ public final class PortalDimRenderContext {
         Minecraft mc = Minecraft.getInstance();
         this.level = prepared;
         this.renderState = new LevelRenderState();
-
         // ---- lr2：9 参，顺序照 Minecraft 构造点 ----
         this.levelRenderer = new LevelRenderer(
                 mc.getEntityRenderDispatcher(),
@@ -177,24 +175,21 @@ public final class PortalDimRenderContext {
                 mc.getTextureManager(),
                 mc.getAtlasManager(),
                 mc.getShaderManager(),
-                mc.gameRenderer, 320, 240);
+                mc.gameRenderer,
+                320, 240);
         // 探针 H 的 catch：构造器烤进来的是共享 state，立刻换成独立的
         ((LevelRendererAccessor) this.levelRenderer).doctor_m$setLevelRenderState(this.renderState);
-
         // ---- cam2：先建——invalidateCompiledGeometry 需要相机做初始 reposition ----
         this.camera = new Camera();
         this.camera.setLevel(prepared);
         this.camera.setEntity(mc.player);
         ((CameraAccessor) this.camera).doctor_m$setInitialized(true);
-
         // ---- ViewArea / SectionRenderDispatcher 的生命周期入口（26.3 无 setLevel/allChanged）----
         this.levelRenderer.invalidateCompiledGeometry(prepared, mc.options, this.camera, mc.getBlockColors());
-
         // ---- extractor2 ----
         this.extractor = new LevelExtractor(mc, this.renderState, this.levelRenderer);
         this.extractor.setLevel(prepared);
         this.extractor.allChanged();
-
         // ---- 坑 6：脏标记路由过户（★ 可逆化）----
         this.vanillaExtractor = ((ClientLevelAccessor) prepared).doctor_m$getLevelExtractor();
         ((ClientLevelAccessor) prepared).doctor_m$setLevelExtractor(this.extractor);
@@ -213,11 +208,10 @@ public final class PortalDimRenderContext {
      * （PortalViewManager 的 heavyAllowed），这道保险带兜未来的新调用方。
      *
      * @return 是否实际渲染；false = 闸门拒绘，调用方须保持冻结显示
-     *   （quadVp 不更新，与上帧 FBO 自洽）
+     * （quadVp 不更新，与上帧 FBO 自洽）
      */
     public boolean render(PortalCamera portalCam, PortalCamera.Frustum frustum, RenderTarget target, int width, int height, CameraRenderState mainCamera) {
         if (!CommitGate.allowHeavyWork()) return false;
-
         Minecraft mc = Minecraft.getInstance();
         var deltaTracker = mc.getDeltaTracker();
         float partialTick = deltaTracker.getGameTimeDeltaPartialTick(true);
@@ -249,9 +243,11 @@ public final class PortalDimRenderContext {
         cull.prepare(portalCam.position.x, portalCam.position.y, portalCam.position.z);
         camAcc.doctor_m$setCullFrustum(cull);
 
-        // ---- 2. 提取（先相机后 level，镜像 vanilla extract 顺序）----
+        // ---- 2. 提取（先相机后 level，最后粒子）----
         this.camera.extractRenderState(this.renderState.cameraRenderState, deltaTracker);
         this.extractor.extract(deltaTracker, this.camera, partialTick);
+        // ★ 新增：提取预加载池的粒子状态
+        StpClientState.extractParticles(this.level, this.renderState, cull, this.camera, partialTick);
 
         // ---- 3. extract 后只覆写投影（oblique 近平面钉在门洞上）----
         CameraRenderState cs = this.renderState.cameraRenderState;
@@ -260,6 +256,15 @@ public final class PortalDimRenderContext {
         // ---- 4. 雾（共享实例：setup → update → get → render 在本方法内闭环消费）----
         cs.fogType = this.camera.getFluidInCamera();
         cs.fogData = SHARED_FOG.setupFog(this.camera, mc.options.getEffectiveRenderDistance(), deltaTracker, 0.0F, this.level);
+        // ★ 新增：如果是 TARDIS 维度，原版算出来的环境雾可能由于没天空导致无限远或纯黑，强制兜底。
+        // 你可以根据你的 TARDIS 室内实际情况修改这里的颜色和距离。
+        if (this.level.dimension().identifier().getPath().contains("tardis")) {
+            cs.fogData.color.set(0.1f, 0.1f, 0.15f, 1.0f);
+            cs.fogData.environmentalStart = 0.0f;
+            cs.fogData.environmentalEnd = 128.0f;
+            cs.fogData.skyEnd = 128.0f;
+            cs.fogData.cloudEnd = 128.0f;
+        }
 
         // ---- 5. 全局槽写门户值（vanilla extract/render 稍后全部自愈）----
         long dayTime = StpClientState.dayTimeFor(this.level.dimension().identifier());
@@ -272,8 +277,14 @@ public final class PortalDimRenderContext {
         // ---- 6. 绘制：重定向窗口内，vanilla frame graph 整帧进 FBO ----
         SHARED_FOG.updateBuffer(cs.fogData);
         GpuBufferSlice terrainFog = SHARED_FOG.getBuffer(FogRenderer.FogMode.WORLD);
+        // ★ 新增：必须将雾效 UBO 绑定到全局 Shader 状态，否则地形和粒子管线取不到门户内的雾效
+        RenderSystem.setShaderFog(terrainFog);
         PortalTarget.push(target);
         try {
+            // ★ 这里的 cs 只是 CameraRenderState。如果地形能渲染但粒子渲染不出来，
+            //   说明 LevelRenderer.render 需要的是整个 LevelRenderState（含 ParticlesRenderState），
+            //   把第三个参数换成 this.renderState 再试；若编译报错或地形错乱，说明 26.3
+            //   确实把参数拆开了，需要在 LevelRenderer 渲染后手动执行粒子 RenderPass。
             this.levelRenderer.render(
                     SHARED_POOL, false, cs, terrainFog, cs.fogData.color, true, false);
         } finally {
@@ -289,8 +300,7 @@ public final class PortalDimRenderContext {
                 ((ClientLevelAccessor) this.level).doctor_m$setLevelExtractor(this.vanillaExtractor);
             }
         } catch (Throwable t) {
-            StpConfig.warn("portal ctx close: failed to restore vanilla extractor on {}: {}",
-                    this.level.dimension().identifier(), t.toString());
+            StpConfig.warn("portal ctx close: failed to restore vanilla extractor on {}: {}", this.level.dimension().identifier(), t.toString());
         }
         try {
             ((LevelRendererAccessor) this.levelRenderer).doctor_m$setSkyRenderer(null);

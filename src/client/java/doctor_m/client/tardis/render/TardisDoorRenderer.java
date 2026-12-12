@@ -9,6 +9,7 @@ import doctor_m.tardis.appearance.TardisAppearanceRegistry;
 import doctor_m.tardis.appearance.TardisAsset;
 import mosslib.core.bedrock.BedrockModelRef;
 import mosslib.core.render.BedrockRenderPipeline;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
 import net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider;
@@ -27,32 +28,13 @@ import java.util.WeakHashMap;
 
 /**
  * 门渲染器。
- *
- * <h2>模型加载</h2>
- * 本类每帧向 {@link BedrockRenderPipeline} 请求几何 / 动画，后者经
- * {@code BedrockCache} 查询。命中是纯内存读；首次 miss 会在渲染线程
- * 同步做磁盘 IO。消除首帧卡顿的职责在调用方：{@code TardisAppearancePlugin}
- * 重载完成时应调用 {@code BedrockCache.preload} 预热本批外观的资源。
  */
 public class TardisDoorRenderer
         implements BlockEntityRenderer<TardisDoorBlockEntity, TardisDoorRenderState> {
 
     private static final Direction MODEL_FACING = Direction.NORTH;
 
-    /**
-     * 每扇门的开关动画起点。
-     *
-     * <p>键用 BE 本身（弱引用）：方块实体被区块卸载回收时条目自动消失，
-     * 也不会出现"不同维度的门恰好同坐标 → 共用一份动画状态"的串台。
-     * 旧版用 BlockPos 作键 + {@code (nowMs & 0x1FF) == 0} 这个几乎命中不了的
-     * 清理条件，地图只增不减。
-     *
-     * <p><b>仅渲染线程访问</b>：{@code extractRenderState} 当前由 vanilla 在
-     * 单一线程调用，因此 {@code WeakHashMap} 与 {@code lastSweepMs} 无同步。
-     * 若将来 extract 被并行化，这里必须换成并发结构。
-     */
     private static final Map<TardisDoorBlockEntity, AnimState> ANIM_STATES = new WeakHashMap<>();
-    /** 上次清理时间（毫秒）。 */
     private static long lastSweepMs;
     private static final long STATE_TTL_MS = 10_000L;
 
@@ -78,7 +60,6 @@ public class TardisDoorRenderer
 
         Identifier appId = be.getAppearance();
         state.appearanceId = appId;
-        // appearance 存进 RenderState：submit 同帧复用，免去第二次 registry 查询。
         state.appearance = appId == null ? null : TardisAppearanceRegistry.get(appId);
 
         state.open = be.isOpen();
@@ -97,6 +78,7 @@ public class TardisDoorRenderer
         }
 
         boolean isOpen = be.isOpen();
+        boolean isGhost = be.getLevel() != Minecraft.getInstance().level;
 
         if (isOpen && state.counterpartPos != null) {
             PortalViewManager.get().trackActiveDoor(be);
@@ -108,10 +90,16 @@ public class TardisDoorRenderer
         AnimState anim = ANIM_STATES.get(be);
         if (anim == null) {
             anim = new AnimState();
-            anim.startNs = nowNs;
+            anim.startNs = nowNs - 5_000_000_000L;
             ANIM_STATES.put(be, anim);
         } else if (anim.lastOpen != isOpen) {
-            anim.startNs = nowNs;
+            // 状态翻转
+            if (isGhost) {
+                anim.startNs = nowNs - 5_000_000_000L;
+            } else {
+                // 真实世界玩家按键开门，播放动画
+                anim.startNs = nowNs;
+            }
         }
         anim.lastOpen = isOpen;
         anim.lastSeenMs = nowMs;

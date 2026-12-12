@@ -23,6 +23,7 @@ public final class DMCreativeTabs {
                         .title(Component.translatable("itemGroup.doctor_m.main"))
                         .icon(() -> new ItemStack(DMItems.TARDIS_SPAWNER))
                         .displayItems((params, output) -> {
+                            output.accept(DMItems.STATTENHEIM_REMOTE);
                             output.accept(DMItems.TARDIS_SPAWNER);
                             output.accept(DMBlocks.TARDIS_INTERIOR_DOOR.asItem());
                             output.accept(DMBlocks.TARDIS_CONSOLE.asItem());

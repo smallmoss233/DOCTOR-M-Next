@@ -1,0 +1,152 @@
+{
+	"format_version": "26.3",
+	"credit": "Made with Blockbench",
+	"texture_size": [32, 16],
+	"textures": {
+		"0": "doctor_m:item/stattenheim_remote",
+		"particle": "doctor_m:item/stattenheim_remote"
+	},
+	"elements": [
+		{
+			"from": [2.5, 0.4, 4],
+			"to": [13.5, 1.6, 14.5],
+			"rotation": {"angle": 0, "axis": "y", "origin": [8, 1.725, 8.375]},
+			"faces": {
+				"north": {"uv": [15, 0, 15.5, 1], "texture": "#0"},
+				"east": {"uv": [15, 0, 15.5, 1], "texture": "#0"},
+				"south": {"uv": [15, 0, 15.5, 1], "texture": "#0"},
+				"west": {"uv": [15, 0, 15.5, 1], "texture": "#0"},
+				"up": {"uv": [15, 0, 15.5, 1], "texture": "#0"},
+				"down": {"uv": [15, 0, 15.5, 1], "texture": "#0"}
+			}
+		},
+		{
+			"from": [3, 0, 14],
+			"to": [13, 2, 16],
+			"rotation": {"angle": 0, "axis": "y", "origin": [8, 1.725, 8.375]},
+			"faces": {
+				"east": {"uv": [15, 1, 15.5, 2], "texture": "#0"},
+				"south": {"uv": [15, 1, 15.5, 2], "texture": "#0"},
+				"west": {"uv": [15, 1, 15.5, 2], "texture": "#0"},
+				"up": {"uv": [7.5, 5, 12.5, 7], "texture": "#0"},
+				"down": {"uv": [15, 1, 15.5, 2], "texture": "#0"}
+			}
+		},
+		{
+			"from": [3, 0, 4],
+			"to": [13, 2, 14],
+			"rotation": {"angle": 0, "axis": "y", "origin": [8, 1.725, 8.375]},
+			"faces": {
+				"east": {"uv": [15, 1, 15.5, 2], "texture": "#0"},
+				"west": {"uv": [15, 1, 15.5, 2], "texture": "#0"},
+				"up": {"uv": [0, 0, 5, 10], "texture": "#0"},
+				"down": {"uv": [15, 1, 15.5, 2], "texture": "#0"}
+			}
+		},
+		{
+			"from": [3, 0, -0.5],
+			"to": [13, 2, 4],
+			"rotation": {"angle": 0, "axis": "y", "origin": [8, 1.725, 8.375]},
+			"faces": {
+				"north": {"uv": [15.5, 2, 16, 3], "texture": "#0"},
+				"east": {"uv": [7.5, 8, 10, 10], "texture": "#0"},
+				"west": {"uv": [10, 8, 12.5, 10], "texture": "#0"},
+				"up": {"uv": [5, 0, 10, 5], "texture": "#0"},
+				"down": {"uv": [10, 0, 15, 5], "texture": "#0"}
+			}
+		},
+		{
+			"from": [5.3, 2.2, 8.5],
+			"to": [10.7, 2.7, 13.9],
+			"rotation": {"angle": 0, "axis": "y", "origin": [8, 1.725, 8.375]},
+			"faces": {
+				"north": {"uv": [15.5, 0, 16, 1], "texture": "#0"},
+				"east": {"uv": [15.5, 0, 16, 1], "texture": "#0"},
+				"south": {"uv": [15.5, 0, 16, 1], "texture": "#0"},
+				"west": {"uv": [15.5, 0, 16, 1], "texture": "#0"},
+				"up": {"uv": [5, 5, 7.5, 10], "texture": "#0"}
+			}
+		},
+		{
+			"from": [5, 2, 8.2],
+			"to": [11, 2.2, 14.2],
+			"rotation": {"angle": 0, "axis": "y", "origin": [8, 1.725, 8.375]},
+			"faces": {
+				"north": {"uv": [15.5, 1, 16, 2], "texture": "#0"},
+				"east": {"uv": [15.5, 1, 16, 2], "texture": "#0"},
+				"south": {"uv": [15.5, 1, 16, 2], "texture": "#0"},
+				"west": {"uv": [15.5, 1, 16, 2], "texture": "#0"},
+				"up": {"uv": [15.5, 1, 16, 2], "texture": "#0"}
+			}
+		},
+		{
+			"from": [5, 2, 4.6],
+			"to": [11, 2.2, 7.8],
+			"rotation": {"angle": 0, "axis": "y", "origin": [8, 1.725, 8.375]},
+			"faces": {
+				"north": {"uv": [7.5, 7, 10.5, 8], "texture": "#0"},
+				"east": {"uv": [15, 2, 15.5, 3], "texture": "#0"},
+				"south": {"uv": [15, 2, 15.5, 3], "texture": "#0"},
+				"west": {"uv": [15, 2, 15.5, 3], "texture": "#0"},
+				"up": {"uv": [12.5, 5, 15.5, 8], "texture": "#0"}
+			}
+		}
+	],
+	"display": {
+		"thirdperson_righthand": {
+			"rotation": [-93.75, 0, -180],
+			"translation": [0, 4, 4.25],
+			"scale": [0.5, 0.5, 0.5]
+		},
+		"thirdperson_lefthand": {
+			"rotation": [-93.75, 0, -180],
+			"translation": [0, 4, 4.25],
+			"scale": [0.5, 0.5, 0.5]
+		},
+		"firstperson_righthand": {
+			"rotation": [-93.63, 0.86, 167],
+			"translation": [0, 4, 4.25],
+			"scale": [0.5, 0.5, 0.5]
+		},
+		"firstperson_lefthand": {
+			"rotation": [-93.63, 0.86, 167],
+			"translation": [0, 4, 4.25],
+			"scale": [0.5, 0.5, 0.5]
+		},
+		"ground": {
+			"translation": [0, 2.25, 0],
+			"scale": [0.5, 0.5, 0.5]
+		},
+		"gui": {
+			"rotation": [48, -180, -26],
+			"translation": [-2.75, 2.5, 0],
+			"scale": [0.75, 0.75, 0.75]
+		},
+		"fixed": {
+			"rotation": [-90, 0, 0],
+			"translation": [0, 0, -3],
+			"scale": [0.5, 0.5, 0.5]
+		}
+	},
+	"groups": [
+		{
+			"name": "stattenheim_remote",
+			"origin": [0, 1.2, 0],
+			"scope": 0,
+			"color": 0,
+			"children": [
+				0,
+				1,
+				2,
+				3,
+				{
+					"name": "按钮",
+					"origin": [0, 1.2, 0],
+					"scope": 0,
+					"color": 0,
+					"children": [4, 5, 6]
+				}
+			]
+		}
+	]
+}

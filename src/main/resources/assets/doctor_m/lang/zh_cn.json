@@ -116,5 +116,18 @@
   "message.doctor_m.tardis.busy": "§7[DM] 塔迪斯正在移动中",
   "message.doctor_m.tardis.door_locked": "§7[DM] 塔迪斯飞行中，门已锁定",
   "doctor_m.tardis.interior.changing": "塔迪斯正在更换内饰，请离开塔迪斯内部",
-  "doctor_m.tardis.interior.completed": "塔迪斯内饰更换完成"
+  "doctor_m.tardis.interior.completed": "塔迪斯内饰更换完成",
+  "item.doctor_m.stattenheim_remote": "斯滕海姆遥控装置",
+  "item.doctor_m.stattenheim_remote.tooltip.unbound": "未绑定——在 TARDIS 内部潜行右键控制台绑定",
+  "doctor_m.item.stattenheim.bind.fail": "只能在 TARDIS 内部的控制台上绑定",
+  "doctor_m.item.stattenheim.self_interior": "塔迪斯不能飞进自己的内部维度",
+  "item.doctor_m.stattenheim_remote.tooltip.bound": "已绑定：%s",
+  "item.doctor_m.stattenheim_remote.tooltip.hint": "右键地面：召回至该处 / 潜行右键：召回至脚下",
+  "doctor_m.item.stattenheim.unbound": "⚠ 未绑定 TARDIS——进船潜行右键绑定",
+  "doctor_m.item.stattenheim.gone": "绑定的 TARDIS 已不存在",
+  "doctor_m.item.stattenheim.busy": "TARDIS 飞行/实体化中——完全落地后才能再召回",
+  "doctor_m.item.stattenheim.inside": "TARDIS 内部无法设定目的地",
+  "doctor_m.item.stattenheim.fail": "起飞失败",
+  "doctor_m.item.stattenheim.launched": "斯滕海姆召回：%d %d %d——起飞！",
+  "doctor_m.item.stattenheim.bind.ok": "已绑定当前 TARDIS"
 }

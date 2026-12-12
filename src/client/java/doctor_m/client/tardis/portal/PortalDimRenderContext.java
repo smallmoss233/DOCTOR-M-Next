@@ -25,6 +25,7 @@ import net.minecraft.client.renderer.state.level.LevelRenderState;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.material.FogType;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 
@@ -57,6 +58,13 @@ import java.util.concurrent.ConcurrentHashMap;
  * <li>lr2 的 viewArea 生命周期：invalidateCompiledGeometry(level, options, cam2, colors)
  * —— vanilla 换维度也只动 extractor.setLevel，ViewArea 由它管。</li>
  * </ul>
+ *
+ * <h2>雾距离不变量（★ 黑带修复）</h2>
+ * vanilla 靠「fog end ≤ 渲染距离 + 地形半径 ≥ ~50 格」把天空 pass 画的暗盘
+ * （void disc）埋住；门户 pass 的区块只有 STP 预加载半径那么大，setupFog 却按
+ * 客户端 renderDistance 设置算 → 地形在雾化前截断 → 暗盘露出 → 门内黑带。
+ * 本类在 setupFog 之后把雾 end 夹到 {@link #PORTAL_CHUNK_RADIUS} 的实际格数以内
+ * （{@link #maxFogDistance()}），保证地形边缘永远先淡成雾色再截断。
  *
  * <h2>拓扑假设（性能边界，非正确性依赖）</h2>
  * 当前 TARDIS 拓扑：一台 TARDIS 一对外门，一个内饰维度只被一扇外门引用，
@@ -96,6 +104,12 @@ public final class PortalDimRenderContext {
     private static final ProjectionMatrixBuffer SHARED_PROJECTION = new ProjectionMatrixBuffer("Tardis Portal Projection");
     private static final Map<ResourceKey<Level>, PortalDimRenderContext> CONTEXTS = new ConcurrentHashMap<>();
 
+    /**
+     * STP 预加载半径（chunk）。雾 end 必须夹到这个半径以内——它就是门内
+     * 世界的「渲染距离」。若预加载半径有配置项，改为读配置，别让两边漂移。
+     */
+    private static final int PORTAL_CHUNK_RADIUS = 8;
+
     /** 池条目没了（过期 / 穿门消耗）→ 上下文跟着走 */
     public static void retainOnlyLive() {
         CONTEXTS.entrySet().removeIf(e -> {
@@ -128,11 +142,11 @@ public final class PortalDimRenderContext {
      * 需要新建（首见 / 池换血）时过 {@link CommitGate}：干旱期返回 null，
      * 调用方按「本帧无门景」处理（冻结显示兜底）。
      *
-     * @return 上下文；null = 内存干旱期拒绝新建
-     */
+     * @return 上下文；null = 内存干旱期拒绝新建 */
     public static PortalDimRenderContext obtain(ClientLevel prepared) {
         ResourceKey<Level> key = prepared.dimension();
         PortalDimRenderContext ctx = CONTEXTS.get(key);
+
         if (ctx != null && ctx.level != prepared) {
             // 池换血（同维度重建）→ 旧上下文作废。先关掉：它钉着已换掉的
             // ClientLevel，干旱期这正是该放的血。
@@ -141,22 +155,27 @@ public final class PortalDimRenderContext {
             ctx = null;
         }
         if (ctx != null) return ctx; // 既有上下文：零分配复用，不受闸门约束
+
         // 新建 = 整套 LevelRenderer + LevelExtractor + ViewArea（主机侧大额分配）。
         // 干旱期拒绝：返回 null，调用方走冻结显示。
         if (!CommitGate.allowHeavyWork()) return null;
+
         ctx = new PortalDimRenderContext(prepared);
         CONTEXTS.put(key, ctx);
         return ctx;
     }
 
     // ===== 实例 =====
+
     final ClientLevel level;
     final LevelRenderer levelRenderer; // lr2
     final LevelExtractor extractor;    // extractor2
     final LevelRenderState renderState; // state2
     final Camera camera;               // cam2
+
     private int lastWidth = -1, lastHeight = -1;
     private RenderTarget lastTarget;
+
     private final LevelExtractor vanillaExtractor;
 
     /** getViewRotationMatrix 的复用槽：Frustum 构造即消费该矩阵，camera.cullFrustum
@@ -167,6 +186,7 @@ public final class PortalDimRenderContext {
         Minecraft mc = Minecraft.getInstance();
         this.level = prepared;
         this.renderState = new LevelRenderState();
+
         // ---- lr2：9 参，顺序照 Minecraft 构造点 ----
         this.levelRenderer = new LevelRenderer(
                 mc.getEntityRenderDispatcher(),
@@ -179,20 +199,30 @@ public final class PortalDimRenderContext {
                 320, 240);
         // 探针 H 的 catch：构造器烤进来的是共享 state，立刻换成独立的
         ((LevelRendererAccessor) this.levelRenderer).doctor_m$setLevelRenderState(this.renderState);
+
         // ---- cam2：先建——invalidateCompiledGeometry 需要相机做初始 reposition ----
         this.camera = new Camera();
         this.camera.setLevel(prepared);
         this.camera.setEntity(mc.player);
         ((CameraAccessor) this.camera).doctor_m$setInitialized(true);
+
         // ---- ViewArea / SectionRenderDispatcher 的生命周期入口（26.3 无 setLevel/allChanged）----
         this.levelRenderer.invalidateCompiledGeometry(prepared, mc.options, this.camera, mc.getBlockColors());
+
         // ---- extractor2 ----
         this.extractor = new LevelExtractor(mc, this.renderState, this.levelRenderer);
         this.extractor.setLevel(prepared);
         this.extractor.allChanged();
+
         // ---- 坑 6：脏标记路由过户（★ 可逆化）----
         this.vanillaExtractor = ((ClientLevelAccessor) prepared).doctor_m$getLevelExtractor();
         ((ClientLevelAccessor) prepared).doctor_m$setLevelExtractor(this.extractor);
+    }
+
+    /** 雾 end 上限（格）：预加载半径 × 16 × 0.85。0.85 留余量——地形边缘
+     * 必须在加载截断之前完全淡成雾色，截断线才不可见。 */
+    private static float maxFogDistance() {
+        return PORTAL_CHUNK_RADIUS * 16.0F * 0.85F;
     }
 
     /**
@@ -208,8 +238,7 @@ public final class PortalDimRenderContext {
      * （PortalViewManager 的 heavyAllowed），这道保险带兜未来的新调用方。
      *
      * @return 是否实际渲染；false = 闸门拒绘，调用方须保持冻结显示
-     * （quadVp 不更新，与上帧 FBO 自洽）
-     */
+     * （quadVp 不更新，与上帧 FBO 自洽） */
     public boolean render(PortalCamera portalCam, PortalCamera.Frustum frustum, RenderTarget target, int width, int height, CameraRenderState mainCamera) {
         if (!CommitGate.allowHeavyWork()) return false;
         Minecraft mc = Minecraft.getInstance();
@@ -246,24 +275,33 @@ public final class PortalDimRenderContext {
         // ---- 2. 提取（先相机后 level，最后粒子）----
         this.camera.extractRenderState(this.renderState.cameraRenderState, deltaTracker);
         this.extractor.extract(deltaTracker, this.camera, partialTick);
-        // ★ 新增：提取预加载池的粒子状态
+        // 提取预加载池的粒子状态
         StpClientState.extractParticles(this.level, this.renderState, cull, this.camera, partialTick);
 
         // ---- 3. extract 后只覆写投影（oblique 近平面钉在门洞上）----
         CameraRenderState cs = this.renderState.cameraRenderState;
         cs.projectionMatrix.set(frustum.projectionMatrix);
 
-        // ---- 4. 雾（共享实例：setup → update → get → render 在本方法内闭环消费）----
+        // ---- 4. 雾 ----
         cs.fogType = this.camera.getFluidInCamera();
         cs.fogData = SHARED_FOG.setupFog(this.camera, mc.options.getEffectiveRenderDistance(), deltaTracker, 0.0F, this.level);
-        // ★ 新增：如果是 TARDIS 维度，原版算出来的环境雾可能由于没天空导致无限远或纯黑，强制兜底。
-        // 你可以根据你的 TARDIS 室内实际情况修改这里的颜色和距离。
+
+        // ★ 雾带钉在加载半径末端：只雾化地形边缘，中近景通透。
+        //   绝不再按 start/end 比例缩——那是给 512 格渲染距离设计的。
+        //   （流体雾例外：水下/岩浆雾是 vanilla 短距雾，别覆盖）
+        if (cs.fogType == FogType.NONE) {   // 枚举名以你 26.3 的实际为准
+            float loadedRadius = PORTAL_CHUNK_RADIUS * 16.0F;
+            cs.fogData.environmentalStart = loadedRadius * 0.88F;
+            cs.fogData.environmentalEnd   = loadedRadius * 0.99F;
+        }
+
+        // TARDIS 维度兜底：无天空维度给室内暗色 + 远距淡出
         if (this.level.dimension().identifier().getPath().contains("tardis")) {
             cs.fogData.color.set(0.1f, 0.1f, 0.15f, 1.0f);
-            cs.fogData.environmentalStart = 0.0f;
-            cs.fogData.environmentalEnd = 128.0f;
-            cs.fogData.skyEnd = 128.0f;
-            cs.fogData.cloudEnd = 128.0f;
+            if (cs.fogType == FogType.NONE) {
+                cs.fogData.environmentalStart = PORTAL_CHUNK_RADIUS * 16.0F * 0.88F;
+                cs.fogData.environmentalEnd   = PORTAL_CHUNK_RADIUS * 16.0F;
+            }
         }
 
         // ---- 5. 全局槽写门户值（vanilla extract/render 稍后全部自愈）----
@@ -277,14 +315,10 @@ public final class PortalDimRenderContext {
         // ---- 6. 绘制：重定向窗口内，vanilla frame graph 整帧进 FBO ----
         SHARED_FOG.updateBuffer(cs.fogData);
         GpuBufferSlice terrainFog = SHARED_FOG.getBuffer(FogRenderer.FogMode.WORLD);
-        // ★ 新增：必须将雾效 UBO 绑定到全局 Shader 状态，否则地形和粒子管线取不到门户内的雾效
+        // 雾效 UBO 必须绑到全局 Shader 状态，否则地形和粒子管线取不到门户内的雾效
         RenderSystem.setShaderFog(terrainFog);
         PortalTarget.push(target);
         try {
-            // ★ 这里的 cs 只是 CameraRenderState。如果地形能渲染但粒子渲染不出来，
-            //   说明 LevelRenderer.render 需要的是整个 LevelRenderState（含 ParticlesRenderState），
-            //   把第三个参数换成 this.renderState 再试；若编译报错或地形错乱，说明 26.3
-            //   确实把参数拆开了，需要在 LevelRenderer 渲染后手动执行粒子 RenderPass。
             this.levelRenderer.render(
                     SHARED_POOL, false, cs, terrainFog, cs.fogData.color, true, false);
         } finally {

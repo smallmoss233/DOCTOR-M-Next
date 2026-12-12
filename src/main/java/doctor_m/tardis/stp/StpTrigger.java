@@ -41,11 +41,16 @@ public final class StpTrigger {
     private static final Map<ResourceKey<Level>, List<TardisData>> EXTERIOR_INDEX = new HashMap<>();
     private static long indexTick = Long.MIN_VALUE;
 
+    /** 极速穿门时的兜底重发时间戳（防止黑屏）。每 1 秒最多补发一次。 */
+    private static final Map<UUID, Long> LAST_RESYNC_MS = new HashMap<>();
+
     public static void tick(MinecraftServer server) {
         // 区块滴灌每 tick 跑，不跟 CHECK_INTERVAL
         StpChunkPump.tick(server);
         if (server.getTickCount() % StpConfig.CHECK_INTERVAL != 0) return;
         ensureExteriorIndex(server);
+        long now = System.currentTimeMillis();
+
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
             ServerLevel level = player.level();
             BlockPos pos = player.blockPosition();
@@ -57,9 +62,31 @@ public final class StpTrigger {
                 if (tardisId == null) continue;
                 TardisData data = TardisManager.get(server, tardisId);
                 if (data == null) continue;
+
+                // ★ 玩家已经进入了该 TARDIS 内部维度。立刻清理外部（主世界）对该 TARDIS 的预加载记录。
+                // 如果不清理，玩家出去时 preloaded.contains 为 true，将拒绝重新发送 prepare。
+                StpManager.releasePreload(server, player, data);
+
                 if (isNearInterior(pos, data)) {
                     if (WORLD_PRELOADED.add(playerId)) {
+                        // 首次进入触发：完整请求主世界预加载
                         StpManager.requestPreloadWorld(server, player, data.exteriorDim(), data.exteriorPos().getX(), data.exteriorPos().getZ());
+                        LAST_RESYNC_MS.put(playerId, now);
+                    } else {
+                        // ★ 极速穿门兜底：WORLD_PRELOADED 残留导致无法重新请求。
+                        // 强制把影世界主世界同步挂回去，并每秒强推一次数据包，防止客户端等 30s 超时。
+                        long last = LAST_RESYNC_MS.getOrDefault(playerId, 0L);
+                        if (now - last > 1000L) {
+                            LAST_RESYNC_MS.put(playerId, now);
+                            StpShadowSync.trackWorld(playerId, data.exteriorDim(), data.exteriorPos().getX(), data.exteriorPos().getZ());
+
+                            ServerLevel target = server.getLevel(data.exteriorDim());
+                            if (target != null) {
+                                StpManager.sendPrepare(server, player, playerId, data.exteriorDim(), false, StpConfig.WORLD_PRELOAD_RADIUS);
+                                StpChunkPump.enqueueRadius(player, target, data.exteriorPos().getX(), data.exteriorPos().getZ(), StpConfig.WORLD_PRELOAD_RADIUS);
+                                StpManager.requestEntitySnapshot(server, target, data.exteriorPos().getX(), data.exteriorPos().getZ(), player);
+                            }
+                        }
                     }
                     // ===== 分档扩圈（世界流） =====
                     if (data.exteriorDim() != null && data.exteriorPos() != null) {
@@ -75,11 +102,14 @@ public final class StpTrigger {
                     if (WORLD_PRELOADED.remove(playerId)) {
                         StpChunkPump.clear(playerId, data.exteriorDim());
                         StpShadowSync.untrackWorld(playerId, data.exteriorDim());
+                        LAST_RESYNC_MS.remove(playerId);
                     }
                 }
             } else {
                 // 玩家不在任何 TARDIS 内饰：内饰侧的「出塔迪斯预载」标记必须撤掉。
                 WORLD_PRELOADED.remove(playerId);
+                LAST_RESYNC_MS.remove(playerId);
+
                 // 玩家在普通维度：本维度每台外门 TARDIS 是一条独立需求，
                 // 靠近就请求、离开就释放（多门 = 多条并存）
                 Set<UUID> preloaded = StpServerState.getPreloaded(playerId);
@@ -87,12 +117,25 @@ public final class StpTrigger {
                 for (TardisData data : candidates) {
                     boolean nearby = isNearExterior(pos, data);
                     UUID tardisId = data.id();
-                    if (nearby && !preloaded.contains(tardisId)) {
-                        StpManager.requestPreload(server, player, data);
-                    } else if (!nearby && preloaded.contains(tardisId)) {
-                        StpManager.releasePreload(server, player, data);
-                    }
                     if (nearby) {
+                        if (!preloaded.contains(tardisId)) {
+                            StpManager.requestPreload(server, player, data);
+                        } else {
+                            // ★ 极速穿门兜底（外面看里面）：同样强制挂回影世界并补发
+                            long last = LAST_RESYNC_MS.getOrDefault(playerId, 0L);
+                            if (now - last > 1000L) {
+                                LAST_RESYNC_MS.put(playerId, now);
+                                StpShadowSync.trackTardis(playerId, tardisId, data.interiorPos());
+
+                                ResourceKey<Level> dimKey = ResourceKey.create(Registries.DIMENSION, TardisDimensions.dimensionIdFor(tardisId));
+                                StpManager.sendPrepare(server, player, tardisId, dimKey, false, StpConfig.TARDIS_PRELOAD_RADIUS);
+                                ServerLevel target = server.getLevel(dimKey);
+                                if (target != null && data.interiorPos() != null) {
+                                    StpChunkPump.enqueueRadius(player, target, data.interiorPos().getX(), data.interiorPos().getZ(), StpConfig.TARDIS_PRELOAD_RADIUS);
+                                }
+                            }
+                        }
+
                         // ===== 分档扩圈（内饰流） =====
                         if (data.interiorPos() != null) {
                             ResourceKey<Level> interiorDim = ResourceKey.create(
@@ -105,6 +148,9 @@ public final class StpTrigger {
                                         StpConfig.tierRadius(dist, StpConfig.TARDIS_PRELOAD_RADIUS));
                             }
                         }
+                    } else if (preloaded.contains(tardisId)) {
+                        StpManager.releasePreload(server, player, data);
+                        LAST_RESYNC_MS.remove(playerId);
                     }
                 }
             }
@@ -115,6 +161,7 @@ public final class StpTrigger {
      * 站在内饰门旁预载永远不再触发（得走远再回来才自愈）。 */
     public static void forgetPlayer(UUID playerId) {
         WORLD_PRELOADED.remove(playerId);
+        LAST_RESYNC_MS.remove(playerId);
     }
 
     private static void ensureExteriorIndex(MinecraftServer server) {

@@ -12,6 +12,7 @@ import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.fabricmc.fabric.api.object.builder.v1.entity.FabricEntityDataRegistry;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
@@ -39,6 +40,10 @@ public class DOCTOR_M implements ModInitializer {
         DMSounds.register();
         DMNetwork.register();
         DMEntityTypes.register();
+
+        FabricEntityDataRegistry.register(
+                Identifier.fromNamespaceAndPath("doctor_m", "tardis_payload"),
+                DMEntityTypes.TARDIS_PAYLOAD_SERIALIZER);
 
         // 生命周期
         ServerTickEvents.END_SERVER_TICK.register(TardisManager::tickAll);

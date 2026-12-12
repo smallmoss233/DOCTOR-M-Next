@@ -2,6 +2,7 @@ package doctor_m.client;
 
 import doctor_m.client.gui.pip.GuiBedrockModelRenderer;
 import doctor_m.client.network.DMClientNetwork;
+import doctor_m.client.tardis.render.FallingTardisExteriorRenderer;
 import doctor_m.client.tardis.stp.StpClientState;
 import doctor_m.client.tardis.appearance.TardisAppearancePlugin;
 import doctor_m.client.tardis.console.ConsoleAnimationController;
@@ -23,6 +24,7 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.PictureInPictureRendererRegistry;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderers;
+import net.minecraft.client.renderer.entity.EntityRenderers;
 import net.minecraft.resources.Identifier;
 
 public class DOCTOR_MClient implements ClientModInitializer {
@@ -38,9 +40,9 @@ public class DOCTOR_MClient implements ClientModInitializer {
         DMClientNetwork.register();
         ConsoleControlClient.register();
 
-        net.minecraft.client.renderer.entity.EntityRenderers.register(
-                DMEntityTypes.CONSOLE_CONTROL,
-                ConsoleControlRenderer::new);
+        EntityRenderers.register(DMEntityTypes.FALLING_TARDIS, FallingTardisExteriorRenderer::new);
+
+        EntityRenderers.register(DMEntityTypes.CONSOLE_CONTROL, ConsoleControlRenderer::new);
 
         PictureInPictureRendererRegistry.register(ctx -> new GuiBedrockModelRenderer());
 

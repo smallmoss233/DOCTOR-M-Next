@@ -13,5 +13,10 @@
     "sounds": [
       { "name": "doctor_m:tardis/fly", "stream": false }
     ]
+  },
+  "tardis.fall": {
+    "sounds": [
+      { "name": "doctor_m:tardis/fall", "stream": false }
+    ]
   }
 }

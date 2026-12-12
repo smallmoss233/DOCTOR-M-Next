@@ -16,6 +16,9 @@ public final class DMSounds {
     /** 飞行循环音效。 */
     public static final SoundEvent FLY = AutoRegister.sound("doctor_m", "tardis.fly");
 
+    /** 塔迪斯坠落音效。 */
+    public static final SoundEvent FALL = AutoRegister.sound("doctor_m", "tardis.fall");
+
     public static void register() {
         AutoRegister.sounds(DMSounds.class);
     }

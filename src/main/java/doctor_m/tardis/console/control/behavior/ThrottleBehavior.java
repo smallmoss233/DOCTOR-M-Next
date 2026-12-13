@@ -26,6 +26,9 @@ import org.jetbrains.annotations.Nullable;
  *
  * <p>档位归零 + 处于 FLYING → 触发降落。
  *
+ * <p>坠机维修中（{@link TardisState#CRASHED}）推杆被拒：拒绝音 + 舱内红字 + 杆弹回 0，
+ * 档位不记录——维修倒计时结束时不会自己起飞。
+ *
  * <p>稳定器开启时封顶 {@link #STABILIZER_CAP} 档（见 {@link #limitTargetTier}）。
  */
 public final class ThrottleBehavior implements ControlBehavior {
@@ -37,6 +40,15 @@ public final class ThrottleBehavior implements ControlBehavior {
     public void onTierChanged(ServerLevel level, TardisData data, ConsoleControlEntity entity, @Nullable ServerPlayer player, ClickType click, int oldTier, int newTier) {
         MinecraftServer server = level.getServer();
         if (server == null) return;
+
+        // ★ 坠机维修中：推杆 = 试图起飞 → startTakeoff 的 CRASHED 分支播拒绝音 + 红字。
+        // 档位不记录、杆弹回 0——不学驻车制动的「记档位等条件满足再飞」：
+        // 修了 20 分钟突然自己起飞，吓死人。
+        if (newTier > 0 && data.state() == TardisState.CRASHED) {
+            TardisManager.startTakeoff(server, data);   // 专属拒绝音 + 舱内红字（单一真相，拒绝逻辑不复制）
+            TardisManager.setControlTier(server, data, entity.getControlTypeId(), 0); // 数据归零 + 杆弹回
+            return;
+        }
 
         // 1. 更新档位（速度）
         data.setThrottle(newTier);
@@ -57,14 +69,13 @@ public final class ThrottleBehavior implements ControlBehavior {
     }
 
     @Override
-    public int limitTargetTier(TardisData data, @Nullable ServerPlayer player, ClickType click,
-                               int oldTier, int targetTier) {
+    public int limitTargetTier(TardisData data, @Nullable ServerPlayer player, ClickType click, int oldTier, int targetTier) {
         if (StabilizerBehavior.isActive(data) && targetTier > STABILIZER_CAP) {
             if (player != null) {
                 player.sendOverlayMessage(Component.translatable("message.doctor_m.stabilizer.throttle_capped")
                         .withStyle(ChatFormatting.GOLD));
             }
-            return STABILIZER_CAP;   // 潜行右键「拉到顶」→ 直接跳到上限而不是原地不动
+            return STABILIZER_CAP; // 潜行右键「拉到顶」→ 直接跳到上限而不是原地不动
         }
         return targetTier;
     }
@@ -72,6 +83,7 @@ public final class ThrottleBehavior implements ControlBehavior {
     @Override
     public boolean canInteract(ServerPlayer player, ConsoleControlEntity entity, TardisData data) {
         // 降落过程中 / 更换内饰期间（禁止起飞）锁死控件，其余状态允许操作。
+        // ⚠️ CRASHED 不锁——锁了杆推不动，拒绝音效就没机会响。
         return data.state() != TardisState.LANDING && !data.isInteriorChanging();
     }
 }

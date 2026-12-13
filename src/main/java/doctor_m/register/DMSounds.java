@@ -19,6 +19,12 @@ public final class DMSounds {
     /** 塔迪斯坠落音效。 */
     public static final SoundEvent FALL = AutoRegister.sound("doctor_m", "tardis.fall");
 
+    /** 塔迪斯拒绝起飞音效。 */
+    public static final SoundEvent TAKEOFF = AutoRegister.sound("doctor_m", "tardis.takeoff");
+
+    /** 回廊钟音效。 */
+    public static final SoundEvent CLOISTER = AutoRegister.sound("doctor_m", "tardis.cloister");
+
     public static void register() {
         AutoRegister.sounds(DMSounds.class);
     }

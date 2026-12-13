@@ -27,7 +27,6 @@ import net.minecraft.world.level.Level;
  * <p>寻址由 {@link TardisCommandSupport#TARDIS} 解析，签名统一 {@code (ctx, data)}。
  */
 public final class TardisFlightCommands {
-
     private TardisFlightCommands() {}
 
     // =========================================================
@@ -40,6 +39,13 @@ public final class TardisFlightCommands {
     }
 
     static int setThrottle(CommandSourceStack source, TardisData data, int tier) {
+        // ★ 坠机维修中：拒绝一切正档位。拒绝音走 startTakeoff 的 CRASHED 分支，
+        // 档位不落盘（旧逻辑会成功写进去还报 success——洞）。归零档放行，无害。
+        if (tier > 0 && data.state() == TardisState.CRASHED) {
+            TardisManager.startTakeoff(source.getServer(), data);
+            source.sendFailure(Component.translatable("message.doctor_m.tardis.crashed.start_denied"));
+            return 0;
+        }
         data.setThrottle(tier);
         if (tier > 0) {
             data.setParkingBrake(false);
@@ -70,32 +76,26 @@ public final class TardisFlightCommands {
     /** 裸 dest x y z：维度 = 执行者所在维度（附近路径上玩家由寻址层保证非空，兜底仅为编译器）。 */
     static int setDestNearby(CommandContext<CommandSourceStack> ctx, TardisData data) {
         ServerPlayer player = ctx.getSource().getPlayer();
-        ResourceKey<Level> dim = player != null
-                ? player.level().dimension()
-                : ctx.getSource().getLevel().dimension();
+        ResourceKey<Level> dim = player != null ? player.level().dimension() : ctx.getSource().getLevel().dimension();
         return doSetDest(ctx.getSource(), data, dim, TardisCommandSupport.readXyz(ctx));
     }
 
     static int setDestNearbyWithDim(CommandContext<CommandSourceStack> ctx, TardisData data) {
-        return doSetDestWithDim(ctx.getSource(), data, TardisCommandSupport.readXyz(ctx),
-                StringArgumentType.getString(ctx, "dim"));
+        return doSetDestWithDim(ctx.getSource(), data, TardisCommandSupport.readXyz(ctx), StringArgumentType.getString(ctx, "dim"));
     }
 
     /** dest id x y z：控制台可用，维度 = source 所在维度（同旧行为）。 */
     static int setDestById(CommandContext<CommandSourceStack> ctx, TardisData data) {
-        return doSetDest(ctx.getSource(), data, ctx.getSource().getLevel().dimension(),
-                TardisCommandSupport.readXyz(ctx));
+        return doSetDest(ctx.getSource(), data, ctx.getSource().getLevel().dimension(), TardisCommandSupport.readXyz(ctx));
     }
 
     static int setDestByIdWithDim(CommandContext<CommandSourceStack> ctx, TardisData data) {
-        return doSetDestWithDim(ctx.getSource(), data, TardisCommandSupport.readXyz(ctx),
-                StringArgumentType.getString(ctx, "dim"));
+        return doSetDestWithDim(ctx.getSource(), data, TardisCommandSupport.readXyz(ctx), StringArgumentType.getString(ctx, "dim"));
     }
 
     private static int doSetDest(CommandSourceStack source, TardisData data, ResourceKey<Level> dim, BlockPos pos) {
         TardisManager.setDestination(source.getServer(), data, dim, pos);
-        source.sendSuccess(() -> Text.tr("doctor_m.command.tardis.dest.set",
-                pos.getX(), pos.getY(), pos.getZ(), dim.identifier().toString()), true);
+        source.sendSuccess(() -> Text.tr("doctor_m.command.tardis.dest.set", pos.getX(), pos.getY(), pos.getZ(), dim.identifier().toString()), true);
         return 1;
     }
 

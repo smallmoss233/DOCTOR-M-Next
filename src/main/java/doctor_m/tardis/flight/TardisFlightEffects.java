@@ -4,19 +4,23 @@ import doctor_m.block.AbstractTardisDoorBlock;
 import doctor_m.block.entity.TardisDoorBlockEntity;
 import doctor_m.register.DMBlocks;
 import doctor_m.tardis.TardisManager;
+import doctor_m.tardis.console.control.ConsoleControlEntity;
 import doctor_m.tardis.data.TardisData;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
+import net.minecraft.world.level.entity.EntityTypeTest;
 
 /**
  * 飞行过程中对**世界**产生的可见副作用：外壳门的淡出 / 移除 / 放置，以及音效。
@@ -95,6 +99,21 @@ public final class TardisFlightEffects {
             be.setAppearance(data.appearanceId());
             be.setExterior(true);
             be.startFadeIn();
+        }
+    }
+
+    /** 坠机特效：在本台塔迪斯的每个控制台控件上冒烟 + 火花（撞地瞬间来一发大的，维修期每秒驱动）。 */
+    public static void spawnCrashEffects(MinecraftServer server, TardisData data) {
+        ServerLevel interior = TardisManager.getInteriorLevel(server, data);
+        if (interior == null) return;
+        for (ConsoleControlEntity control : interior.getEntities(
+                EntityTypeTest.forClass(ConsoleControlEntity.class), e -> true)) {
+            interior.sendParticles(ParticleTypes.CAMPFIRE_COSY_SMOKE,
+                    control.getX(), control.getY() + 0.3, control.getZ(), 2, 0.1, 0.15, 0.1, 0.01);
+            if (interior.getRandom().nextFloat() < 0.6f) {
+                interior.sendParticles(ParticleTypes.ELECTRIC_SPARK,
+                        control.getX(), control.getY() + 0.2, control.getZ(), 3, 0.15, 0.1, 0.15, 0.2);
+            }
         }
     }
 

@@ -16,7 +16,20 @@
   },
   "tardis.fall": {
     "sounds": [
-      { "name": "doctor_m:tardis/fall", "stream": false }
+      {
+        "name": "doctor_m:tardis/fall",
+        "stream": false
+      }
+    ]
+  },
+  "tardis.takeoff": {
+    "sounds": [
+      { "name": "doctor_m:tardis/takeoff", "stream": false }
+    ]
+  },
+  "tardis.cloister": {
+    "sounds": [
+      { "name": "doctor_m:tardis/cloister", "stream": false }
     ]
   }
 }

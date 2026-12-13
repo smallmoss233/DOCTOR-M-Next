@@ -244,4 +244,29 @@ public final class TardisManager {
             e.applyTier(tier);
         }
     }
+
+    // ================================================================
+    // 坠毁红罩同步
+    // ================================================================
+
+    /**
+     * 把 crashed 位批量写到内饰维度所有控件实体上——这是客户端红滤镜的唯一数据源
+     * （{@code TardisClientCrashState} 每帧镜像它）。
+     *
+     * <p>活体翻转的两个调用点都在 {@link TardisFlight}：撞地置 CRASHED 后写 true、
+     * 修完置 STANDBY 后写 false。顺序铁律：必须在 setState <b>之后</b>调，
+     * 实体端读状态时要看到新值。
+     *
+     * <p>实体上的位是运行时镜像，不入注册表持久化（不用 setDirty）；
+     * 实体重建/读档的对位由 {@code ConsoleControlEntity#syncFromTardis} 兜底。
+     * 内饰维度未加载时无事可做——之后实体出生时 syncFromTardis 自然对上。
+     */
+    public static void broadcastCrashed(MinecraftServer server, TardisData data, boolean crashed) {
+        ServerLevel interior = getInteriorLevel(server, data);
+        if (interior == null) return;
+        for (ConsoleControlEntity e : interior.getEntities(
+                EntityTypeTest.forClass(ConsoleControlEntity.class), c -> true)) {
+            e.setCrashed(crashed);
+        }
+    }
 }

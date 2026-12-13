@@ -5,6 +5,7 @@ import doctor_m.register.DMEntityTypes;
 import doctor_m.tardis.TardisManager;
 import doctor_m.tardis.console.ConsoleControlLayout;
 import doctor_m.tardis.data.TardisData;
+import doctor_m.tardis.data.TardisState;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.syncher.EntityDataAccessor;
@@ -92,6 +93,9 @@ public class ConsoleControlEntity extends Entity {
      */
     private static final EntityDataAccessor<BlockPos> DATA_CONSOLE_POS =
             SynchedEntityData.defineId(ConsoleControlEntity.class, EntityDataSerializers.BLOCK_POS);
+
+    private static final EntityDataAccessor<Boolean> DATA_CRASHED =
+        SynchedEntityData.defineId(ConsoleControlEntity.class, EntityDataSerializers.BOOLEAN);
 
     public ConsoleControlEntity(EntityType<?> type, Level level) {
         super(type, level);
@@ -250,18 +254,21 @@ public class ConsoleControlEntity extends Entity {
         if (!(level() instanceof ServerLevel sl)) return;
         MinecraftServer server = sl.getServer();
         BlockPos cp = getConsolePos();
-        if (server == null || cp == null
-                || !(sl.getBlockEntity(cp) instanceof TardisConsoleBlockEntity be)) {
+        if (server == null || cp == null || !(sl.getBlockEntity(cp) instanceof TardisConsoleBlockEntity be)) {
             return;
         }
         UUID tardisId = be.getTardisId();
         if (tardisId == null) return;
         TardisData data = TardisManager.get(server, tardisId);
+        if (data == null) return;
+        setCrashed(data.state() == TardisState.CRASHED);
         ControlConfig config = config();
-        if (data == null || config == null) return;
-
+        if (config == null) return;
         applyTier(data.tier(config.type().id()));
     }
+
+    public boolean isCrashed() { return this.entityData.get(DATA_CRASHED); }
+    public void setCrashed(boolean crashed) { this.entityData.set(DATA_CRASHED, crashed); }
 
     /**
      * 由同步字段还原控件配置。
@@ -377,6 +384,7 @@ public class ConsoleControlEntity extends Entity {
         builder.define(DATA_SIZE_Y, 0.1f);
         builder.define(DATA_SIZE_Z, 0.1f);
         builder.define(DATA_CONSOLE_POS, BlockPos.ZERO);
+        builder.define(DATA_CRASHED, false);
     }
 
     public String getControlTypeId()  { return this.entityData.get(DATA_CONTROL_TYPE); }

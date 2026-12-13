@@ -114,10 +114,22 @@ public class StattenheimRemoteItem extends Item {
         if (data == null) { msg(player, "doctor_m.item.stattenheim.gone"); return false; }
 
         // 自己的内部维度不是目的地——塔迪斯不能飞进自己肚子里
+        // 自己的内部维度不是目的地——塔迪斯不能飞进自己肚子里
         if (id.equals(TardisManager.tardisIdFromDimension(destDim))) {
             msg(player, "doctor_m.item.stattenheim.self_interior");
             return false;
         }
+        // ★ 坠机维修中：斯滕海姆装置无响应。必须排在 isFlightPhase 前面——
+        // CRASHED 也在 isFlightPhase 里，反了就被 busy 抢答。
+        if (data.state() == TardisState.CRASHED) {
+            msg(player, "doctor_m.item.stattenheim.crashed");
+            return false;
+        }
+        if (data.state().isFlightPhase()) {
+            msg(player, "doctor_m.item.stattenheim.busy");
+            return false;
+        }
+
         if (data.state().isFlightPhase()) { msg(player, "doctor_m.item.stattenheim.busy"); return false; }
 
         TardisManager.setDestination(level.getServer(), data, destDim, dest);

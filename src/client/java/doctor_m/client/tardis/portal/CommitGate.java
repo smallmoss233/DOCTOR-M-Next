@@ -23,6 +23,13 @@ import java.lang.management.ManagementFactory;
  * 「强推帧」降级为最小必要工作量（见其 Javadoc），避免救助帧本身
  * 成为压垮池子的最后一根稻草。
  *
+ * <p>★ 与 STP 交接宽限窗（{@code StpClientState.inHandoverGrace}）的优先级：
+ * 宽限窗【优先于】forcedOpen。PortalViewManager 里 heavyAllowed 是
+ * {@code allowHeavyWork() && !inHandoverGrace()}——交接后 50ms 内即使
+ * 本闸门超时强推，也照样让路给 vanilla 的首波 section 编译。理由：
+ * 交接帧的 vanilla 重活不可延迟，本 mod 的救助帧可以再等一帧。
+ * 这个优先级是刻意的，未来若有人看到 forcedOpen 以为无条件放行，请先回看本条。
+ *
  * <p>仅渲染线程使用，无同步。
  */
 public final class CommitGate {
@@ -47,7 +54,15 @@ public final class CommitGate {
             (com.sun.management.OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
     /** 缓存的可用 commit（字节）；Long.MAX_VALUE = 未知 → fail-open 放行。 */
     private static long availBytes = Long.MAX_VALUE;
-    private static long lastSampleMs = Long.MIN_VALUE;
+    /**
+     * ★ 修复：初始值从 Long.MIN_VALUE 改为 0L。
+     * 原值导致首次 beginFrame 里 `now - lastSampleMs` 在 long 里溢出成负数
+     * （now - Long.MIN_VALUE 超过 Long.MAX_VALUE 回绕），首帧永远不采样。
+     * 冷启动因 availBytes 初始为 MAX（fail-open）侥幸无事，但 reset() 后
+     * availBytes 保留旧值，若旧值是小值，reset 后第一帧会误判干旱。
+     * 0L 无溢出，且 `now - 0` 远大于 SAMPLE_INTERVAL_MS，首帧立即采样。
+     */
+    private static long lastSampleMs = 0L;
     private static long deferStartMs = -1;
     private static boolean tripLogged;
     /** 超时强推帧闩锁：仅强推那一帧为 true，下帧 beginFrame 复位。 */
@@ -104,19 +119,34 @@ public final class CommitGate {
         deferStartMs = -1;
         tripLogged = false;
         forcedLatch = false;
-        lastSampleMs = Long.MIN_VALUE;   // 下帧强制重采样
+        // ★ 修复：与初值一致，避免溢出（原 Long.MIN_VALUE 在 next sample 时溢出）
+        lastSampleMs = 0L;              // 下帧强制重采样
     }
 
     /**
-     * 可用 commit 采样。Windows 上 HotSpot 把 getFreeSwapSpaceSize 映射到
-     * GlobalMemoryStatusEx.ullAvailPageFile（≈ 本进程还能 commit 的量，
-     * 是系统可用 commit 的保守近似）——零依赖，但语义请用校准代码验一次。
+     * 可用 commit 采样。
      *
-     * <p>注意公式里<b>不加</b> freePhys：物理空闲和 commit 余量是两本账，
+     * <p>★ 修复：平台检查。原实现无条件调 {@code OS.getFreeSwapSpaceSize()}，
+     * 注释明确说「Windows 上 HotSpot 映射到 GlobalMemoryStatusEx.ullAvailPageFile」，
+     * 但代码没有平台判断。在 Linux/macOS 上：
+     * <ul>
+     *   <li>Linux：返回 swap 空闲大小。swap 关闭的机器返回 0 → 永远干旱 → 门户永不渲染；</li>
+     *   <li>macOS：语义又不同。</li>
+     * </ul>
+     * 现在：仅在 Windows 上用 commit 语义，其他平台 fail-open（返回 MAX_VALUE 放行）。
+     * 语义正确优先于「尽力测量」——错误的干旱判断比不测量更糟。
+     *
+     * <p>Windows 上公式里<b>不加</b> freePhys：物理空闲和 commit 余量是两本账，
      * 加起来会高估余量（commit 可以吃满而物理还空着）。读不出来返回
      * Long.MAX_VALUE，调用方按放行处理（fail-open）。
      */
     private static long sampleAvailableCommitBytes() {
+        String osName = System.getProperty("os.name", "").toLowerCase();
+        if (!osName.contains("win")) {
+            // ★ 修复：非 Windows 平台 fail-open。getFreeSwapSpaceSize 在 Linux 上
+            //   是 swap 空闲，语义完全不符；swap 关掉的机器会永久干旱。
+            return Long.MAX_VALUE;
+        }
         try {
             long commit = OS.getFreeSwapSpaceSize();   // Windows 上≈ ullAvailPageFile，见上
             return commit < 0 ? Long.MAX_VALUE : commit;

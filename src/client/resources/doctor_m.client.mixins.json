@@ -15,7 +15,8 @@
       "accessor.ParticleAccessor",
       "ClientLevelMixin",
       "CampfireSmokeParticleMixin",
-      "ParticleEngineMixin"
+      "ParticleEngineMixin",
+      "FrustumMixin"
     ],
 	"injectors": {
 		"defaultRequire": 1

@@ -74,11 +74,8 @@ import java.util.*;
  * {@link CommitGate}：系统可用 commit 低于地板时本帧不刷新任何 FBO。
  * <b>已渲染过的门走上面的冻结显示路径</b>（沿用上帧画面，mask 照常打洞），
  * 未渲染过的门本帧不出图（无 FBO 可冻结）——干旱期的合理分诊。
- * 簿记（淘汰清扫、优先级表、冻结标记、池代际轮转）干旱期照常运行：
- * 清扫本身就是在放血，冻结标记保住正上屏的 FBO 不被空闲回收。
- * 超时强推帧只刷最近一扇门（{@link CommitGate#forcedOpen}）——
- * 强推帧堆满 4 槽等于在干池子里一次塞 4 个 framegraph，救助帧自己
- * 就成了压垮池子的最后一根稻草。
+ * 簿记（淘汰清扫、优先级表、冻结标记、池代际轮转）干旱期照常运行。
+ * 超时强推帧只刷最近一扇门（{@link CommitGate#forcedOpen}）。
  *
  * <p>约束：mask（{@link #getActiveHoles}）与 quad 必须严格同源于
  * {@code activeThisFrame}，两边各自剔除会导致"洞打了但没画 quad"的黑洞门。
@@ -117,51 +114,33 @@ public final class PortalViewManager {
         Matrix4f quadVp;
         /** 本帧淡入透明度快照（quad 与 mask 共用）。 */
         float fadeAlpha = 1.0f;
-        /**
-         * 本帧是否上屏——mask 与 quad 的唯一事实来源，两边不得各自剔除。
-         * 含「冻结显示」：没轮到刷新 FBO、沿用上帧画面的门也算上屏。
-         * 从未渲染过的门（framebuffer == null）不得置位。
-         */
+        /** 本帧是否上屏——mask 与 quad 的唯一事实来源，两边不得各自剔除。 */
         boolean activeThisFrame;
         /** 本帧 FBO 是否实际刷新（渲染表选中）。上屏但未刷新 = 冻结显示。 */
         boolean renderedThisFrame;
         /** 最近一次 FBO 实际刷新时刻——渲染表的饥饿时钟；0 = 从未渲染（首见最饿）。 */
         long lastRenderMs;
-        // ===== 池化 =====
         /** 本门对侧维度（预加载数据源查询键）。null = 服务端未同步，本轮不渲染。 */
         Identifier counterpartDim;
-        /** 最近一次实际上屏时刻——空闲 FBO 显存回收 + 闲置整条回收（去上限配套）依据。 */
+        /** 最近一次实际上屏时刻——空闲 FBO 显存回收 + 闲置整条回收依据。 */
         long lastActiveMs;
     }
 
-    /** FBO 空闲销毁阈值：连续这么久未上屏就释放显存，再用时重建（一次纹理分配）。
-     *  闸门干旱期同样生效：冻结门的 lastActiveMs 被标记循环刷新，不受影响；
-     *  屏外/未上屏门的 FBO 照常 2s 回收——干旱期这正是想要的放血。 */
+    /** FBO 空闲销毁阈值：连续这么久未上屏就释放显存，再用时重建。 */
     private static final long FBO_IDLE_MS = 2_000L;
 
-    /**
-     * 每帧实际刷新几个门的 FBO：1 槽钉扎最近门，其余按饥饿度分配。
-     * 停滞上界 = ceil(可见门数 / 4) 帧，与门数线性、与帧预算无关。
-     * <b>vanilla 复用后每槽 = 一次完整 frame graph（提取+绘制），比旧自绘贵得多</b>——
-     * 先保正确性跑；帧率吃紧第一步降这个数，别动调度结构。
-     * 内存闸门的超时强推帧不受此值约束：强推帧恒为 1 槽（最近门）。
-     */
+    /** 每帧实际刷新几个门的 FBO。帧率吃紧第一步降这个数，别动调度结构。 */
     private static final int MAX_ACTIVE_PER_FRAME = 4;
 
-    // ===== 渲染缓存去上限（MAX_CACHED_PORTALS = 8 已删）=====
     private static final long RENDER_CACHE_IDLE_MS = 60_000L;
 
     private final LinkedHashMap<DoorKey, CacheEntry> cache = new LinkedHashMap<>(16, 0.75f, true);
     /** 上屏洞集合指纹——冻结门进出集合不经过门洞刷新，mask 靠它感知变化。 */
     private int lastDisplayedSig;
-    /** 本帧可见门集合。仅渲染线程访问（{@link #trackActiveDoor} 只在
-     *  {@code extractRenderState} 调用），与 {@link #cache} 同线程，无需并发结构。 */
     private final Set<TardisDoorBlockEntity> activeDoors = new HashSet<>();
     private volatile boolean invalidateRequested;
     private long holeRevision;
-    /** 显存仪表节流钟。 */
     private long lastFboStatMs;
-    /** 渲染线程独占的小 scratch（本类所有调用点都在 render thread 上）。 */
     private static final Vector3f SCRATCH_V3 = new Vector3f();
     private static final Vector4f SCRATCH_P4 = new Vector4f();
 
@@ -204,31 +183,23 @@ public final class PortalViewManager {
                 });
     }
 
-    /**
-     * 登记本帧可见门。仅渲染线程调用（{@code extractRenderState}）。
-     */
     public void trackActiveDoor(TardisDoorBlockEntity door) {
-        // 只收当前渲染维度的门：烘焙对侧 BE 时会连带触发对侧门 renderer 的
-        // trackActiveDoor 副作用，不筛则每帧造一个伪 CacheEntry 再销毁，
-        // holeRevision 每帧空转自增。
         if (door.getLevel() != null && door.getLevel() == Minecraft.getInstance().level) {
             activeDoors.add(door);
         }
     }
 
-    /**
-     * 离屏阶段：对每个激活的门，用<b>它自己</b>的对侧维度预构建 level，
-     * 经 {@link PortalDimRenderContext} 跑 vanilla 管线整帧渲染进 FBO。
-     * 对侧维度缺失（未同步/旧存档）→ 该门跳过，绝不回退别门数据。
-     */
     public void renderOffscreenPass() {
         var mc = Minecraft.getInstance();
-        if (mc.level == null) return;
+        if (mc.level == null) {
+            // ★ 修复：原实现直接 return，跳过末尾 endFrameAll。
+            //   断线/加载屏期间共享池代际不转，飞行资源不释放，下次进世界时
+            //   可能压着旧代资源挤占新的。这里补一次代际轮转。
+            PortalDimRenderContext.endFrameAll();
+            return;
+        }
 
         // ===== 资源重载后作废门洞缓存 =====
-        // 重载只换外观几何，不改维度 / 锚点 / 外观 ID——inputChanged 不会触发，
-        // 不在这里显式清空的话，hole / remoteHole 会保持旧 geometry 的形状，
-        // 门框和画面错位。FBO 不动（重载不丢显存，下一帧按需重建门洞）。
         if (invalidateRequested) {
             invalidateRequested = false;
             for (CacheEntry e : cache.values()) {
@@ -239,7 +210,7 @@ public final class PortalViewManager {
             holeRevision++;
         }
 
-        // ===== 内存闸门（CommitGate）=====
+        // ===== 内存闸门 =====
         CommitGate.beginFrame();
         boolean heavyAllowed = CommitGate.allowHeavyWork() && !StpClientState.inHandoverGrace();
         boolean forcedSparse = CommitGate.forcedOpen();
@@ -250,7 +221,6 @@ public final class PortalViewManager {
         for (CacheEntry e : cache.values()) {
             e.activeThisFrame = false;
             e.renderedThisFrame = false;
-            // ===== 空闲显存回收 =====
             if (e.framebuffer != null && sweepNow - e.lastActiveMs > FBO_IDLE_MS) {
                 e.framebuffer.destroy();
                 e.framebuffer = null;
@@ -271,8 +241,6 @@ public final class PortalViewManager {
         PortalDimRenderContext.retainOnlyLive();
 
         List<CacheEntry> candidates = new ArrayList<>(activeDoors.size());
-
-        // ===== 锚点优先级登记表（对侧维度 → 锚点列表） =====
         Map<Identifier, List<BlockPos>> priorityByDim = new HashMap<>();
 
         for (TardisDoorBlockEntity door : activeDoors) {
@@ -280,17 +248,13 @@ public final class PortalViewManager {
             BlockPos counterpart = door.getCounterpartPos();
             Identifier counterpartDim = door.getCounterpartDim();
 
-            // 对侧维度未同步（旧存档 / 协议未到）→ 本轮不渲染该门。
-            // 绝不回退到别的门的预载数据 —— 两门同画面 bug 的正主。
             if (counterpart == null || counterpartDim == null) continue;
 
-            // 登记必须放在 portalLevelFor 判空【之前】：池里还没有这个维度的
-            // 时候（穿门后转头，对侧数据刚开始流），恰恰是最需要优先级的时候。
+            // 登记必须放在 portalLevelFor 判空之前：池里还没有这个维度时恰恰最需要优先级。
             priorityByDim.computeIfAbsent(counterpartDim, k -> new ArrayList<>()).add(counterpart);
 
             ClientLevel prepared = StpClientState.portalLevelFor(counterpartDim);
             if (prepared == null) continue;
-            // 干旱期同样续命：冻结显示要靠这份 prepared level 撑到回血
             StpClientState.keepAliveFor(counterpartDim);
 
             if (!(door.getBlockState().getBlock() instanceof AbstractTardisDoorBlock)) continue;
@@ -307,13 +271,6 @@ public final class PortalViewManager {
                 cache.put(key, entry);
             }
 
-            // ===== 门洞刷新（旧「重烘」块的继任者）=====
-            // 内容更新不再是这里的事：区块/光照脏标记由 vanilla 的
-            // SectionUpdateTracker 经 ClientLevel.levelExtractor（上下文挂载时
-            // 已过户到 per-dim extractor2）驱动 section 重编译。
-            // 这里只处理门面几何本身的变化：换维度 / 换外观 / 换锚点 / 首见
-            // / 资源重载作废。
-            // （chunkRevision / skyFactor / MESH_REBUILD_INTERVAL_MS 全部退役）
             boolean inputChanged = entry.sourceLevel != prepared
                     || !counterpart.equals(entry.anchor)
                     || entry.facing != facing
@@ -327,7 +284,6 @@ public final class PortalViewManager {
                 entry.appearanceId = appearanceId;
                 entry.counterpartDim = counterpartDim;
 
-                // 本地门洞用本侧 asset，远端门洞用对侧 asset（门洞几何按外观缩放）
                 TardisAppearance app = TardisAppearanceRegistry.get(appearanceId);
                 entry.hole = PortalDoorHole.extract(door.getBlockPos(), facing, bedrockOf(app, door.isExterior()));
                 entry.remoteFacing = door.getCounterpartFacing();
@@ -341,17 +297,12 @@ public final class PortalViewManager {
             candidates.add(entry);
         }
 
-        // ===== 锚点优先级整表替换，没开门指向的维度自动失去优先级 =====
         StpClientState.setPriorityAnchors(priorityByDim);
         activeDoors.clear();
 
-        // ===== 可见性裁剪：屏外/身后的门直接出局，不占 MAX_ACTIVE_PER_FRAME 名额 =====
-        // 裁剪含 near 平面：贴脸时伸到相机身后的门洞部分被精确切掉——
-        // "角点落到眼平面后"的整个场景不复存在。
         Vec3 eyeEff = effectiveEyePos(camera);
         float[][] planes = screenPlanes(camera, eyeEff);
 
-        // 帧级投影/视图矩阵：全部门共用（visibleFootprintPx 曾每门重算一遍）
         int winW = Math.max(1, mc.getWindow().getWidth());
         int winH = Math.max(1, mc.getWindow().getHeight());
         Matrix4f screenProj = new Matrix4f().perspective(
@@ -366,19 +317,15 @@ public final class PortalViewManager {
             CacheEntry entry = it.next();
             List<Vec3> poly = clipHoleToScreen(entry.hole, planes);
             if (poly.size() < 3) {
-                it.remove(); // 整门在屏外或身后：本帧连 offscreen 都不用渲
+                it.remove();
                 continue;
             }
             polys.put(entry, poly);
         }
 
-        // ===== 每帧渲染表 + 冻结纹理 =====
-        // 可见门全部上屏；槽位只决定谁刷新 FBO。1 槽钉扎最近门
-        // （贴脸门冻结最刺眼），其余按饥饿度（lastRenderMs 最旧优先）。
         CacheEntry nearest = null;
         double nearestDist = Double.MAX_VALUE;
         for (CacheEntry e : candidates) {
-            // 对角中点即矩形中心；裸算距离平方，避免每门 3 个 Vec3 分配
             double cx = (e.hole.tl().x + e.hole.br().x) * 0.5 - camera.pos.x;
             double cy = (e.hole.tl().y + e.hole.br().y) * 0.5 - camera.pos.y;
             double cz = (e.hole.tl().z + e.hole.br().z) * 0.5 - camera.pos.z;
@@ -394,7 +341,7 @@ public final class PortalViewManager {
 
         List<CacheEntry> starving = new ArrayList<>(candidates);
         if (nearest != null) starving.remove(nearest);
-        starving.sort(Comparator.comparingLong(e -> e.lastRenderMs)); // 0 = 首见最饿 → 落地即渲
+        starving.sort(Comparator.comparingLong(e -> e.lastRenderMs));
         for (CacheEntry e : starving) {
             if (toRender.size() >= MAX_ACTIVE_PER_FRAME) break;
             toRender.add(e);
@@ -404,24 +351,15 @@ public final class PortalViewManager {
             List<Vec3> poly = polys.get(entry);
             if (poly == null) continue;
 
-            // 闸门关着 → 本帧不刷新任何 FBO。已渲染过的门由下面的冻结显示
-            // 标记天然接管（沿用上帧画面，quadVp 与 FBO 自洽）；从未渲染过的门
-            // 本帧不出图（无 FBO 可冻结）——干旱期的合理分诊。
-            // 强推帧（forcedSparse）只放行最近门，其余照旧冻结。
             if (toRender.contains(entry) && heavyAllowed && (!forcedSparse || entry == nearest)) {
-                // FBO 延后到裁剪之后创建：屏外的门不占显存
                 if (entry.framebuffer == null) {
                     entry.framebuffer = new PortalCamera.Framebuffer();
                 }
-                // 需求 = σ(可见多边形 ∪ 钉扎矩形 R) 的屏幕包围盒，天然 ≤ 窗口。
-                // 量化/下限/2048 上限全在 Framebuffer.grow 里，这里只夹不超窗口
                 int[] fbo = visibleFootprintPx(entry, poly, screenView, screenProj);
-                entry.framebuffer.resize(fbo[0], fbo[1]); // 只有真刷新允许 resize
+                entry.framebuffer.resize(fbo[0], fbo[1]);
 
-                // ratio 用【实际】FBO 尺寸算（含 ×1.3 预占），采样器判断才准
                 float ratioW = fbo[2] > 0 ? (float) entry.framebuffer.width() / fbo[2] : 1f;
                 float ratioH = fbo[3] > 0 ? (float) entry.framebuffer.height() / fbo[3] : 1f;
-                // 密度恒≈1：NEAREST 全程（消亚像素重采样软化）；仅明显过采样（远处小门）才 LINEAR
                 entry.quadSamplerNearest = ratioW <= 1.35f && ratioH <= 1.35f;
 
                 if (doRenderToTarget(entry, camera, poly, eyeEff)) {
@@ -430,22 +368,19 @@ public final class PortalViewManager {
                 }
             }
 
-            // 上屏 = 本帧刷新成功，或冻结显示（有上帧画面可沿用）。
-            // 冻结门绝不 resize FBO——TextureTarget.resize 销毁重建，画面蒸发变黑洞。
-            // 闸门干旱期本标记照常跑：它是冻结门的命脉——activeThisFrame 让
-            // mask 打洞、quad 贴上帧画面；lastActiveMs 刷新让 FBO 清扫
-            // 不把「正在被看」的门当闲置收走（花屏陷阱在此天然免疫）。
             if (entry.renderedThisFrame || (entry.framebuffer != null && entry.lastRenderMs > 0)) {
                 entry.activeThisFrame = true;
-                entry.lastActiveMs = sweepNow; // 冻结显示也算在用：FBO 清扫不许收走正上屏的门
+                entry.lastActiveMs = sweepNow;
             }
         }
 
         // ===== 冻结显示配套：上屏洞集合变化必须 bump holeRevision =====
+        // ★ 修复：原实现 hashCode 求和，A+B == B+A 会让「交换两门洞」漏检。
+        //   Objects.hash 链式组合，交换/增减/内容变化都能检测到。
         int displayedSig = 0;
         for (CacheEntry e : cache.values()) {
             if (e.activeThisFrame && e.hole != null && e.fadeAlpha >= 0.999f) {
-                displayedSig += e.hole.hashCode();
+                displayedSig = Objects.hash(displayedSig, e.hole);
             }
         }
         if (displayedSig != lastDisplayedSig) {
@@ -453,7 +388,6 @@ public final class PortalViewManager {
             holeRevision++;
         }
 
-        // ===== 显存仪表：每秒一条，portal FBO 总量（debug 关闭时静默） =====
         if (sweepNow - lastFboStatMs >= 1000L) {
             lastFboStatMs = sweepNow;
             long bytes = 0L;
@@ -470,11 +404,6 @@ public final class PortalViewManager {
         PortalDimRenderContext.endFrameAll();
     }
 
-    /**
-     * 主相机屏幕棱锥的 5 个半空间（世界坐标，inside ≥ 0）：四侧各带 10% 边距
-     * （盖疾跑 FOV 的视角增宽）+ near=0.05（与投影一致）。每帧一次，全部门共用。
-     * 平面从视空间旋转到世界空间：value = n_v·(R·p − R·eye) + c = (Rᵀn_v)·p + (c − n_w·eye)。
-     */
     private static float[][] screenPlanes(CameraRenderState camera, Vec3 eyeEff) {
         var mc = Minecraft.getInstance();
         int winW = Math.max(1, mc.getWindow().getWidth());
@@ -482,11 +411,11 @@ public final class PortalViewManager {
         float t = (float) Math.tan(Math.toRadians(mc.options.fov().get().floatValue()) * 0.5f) * 1.1f;
         float ta = t * winW / winH;
         float[][] viewPlanes = {
-                { 1, 0, -ta, 0 },   // 左缘：x ≥ z·ta
-                { -1, 0, -ta, 0 },  // 右缘
-                { 0, 1, -t, 0 },    // 下缘
-                { 0, -1, -t, 0 },   // 上缘
-                { 0, 0, -1, -0.05f } // near
+                { 1, 0, -ta, 0 },
+                { -1, 0, -ta, 0 },
+                { 0, 1, -t, 0 },
+                { 0, -1, -t, 0 },
+                { 0, 0, -1, -0.05f }
         };
         Matrix4f rotT = new Matrix4f(camera.viewRotationMatrix).transpose();
         Vector3f n = new Vector3f();
@@ -506,10 +435,6 @@ public final class PortalViewManager {
         return (float) (pl[0] * p.x + pl[1] * p.y + pl[2] * p.z) + pl[3];
     }
 
-    /**
-     * 门洞四角裁进屏幕棱锥（Sutherland–Hodgman，凸多边形 × 半空间，≤9 顶点）。
-     * 返回空 = 整扇门在屏外或身后——本帧连 offscreen 都不用渲。
-     */
     private static List<Vec3> clipHoleToScreen(PortalDoorHole.DoorHole hole, float[][] planes) {
         List<Vec3> poly = new ArrayList<>(8);
         poly.add(hole.tl());
@@ -539,18 +464,11 @@ public final class PortalViewManager {
         return poly;
     }
 
-    /**
-     * FBO 需求尺寸 = σ(poly) ∪ σ(R) 的屏幕包围盒，夹在 [1, 窗口]。
-     * R = poly 在门坐标（右/上轴）的包围矩形 = 视锥实际钉扎范围；按 σ(R) 定尺寸，
-     * 屏上密度恒≈1。量化/下限/显存上限全在 {@link PortalCamera.Framebuffer} 的
-     * grow 里，这里不做重分配策略——上限天然 ≤ 窗口。
-     */
     private static int[] visibleFootprintPx(CacheEntry entry, List<Vec3> poly, Matrix4f view, Matrix4f proj) {
         var mc = Minecraft.getInstance();
         int winW = Math.max(1, mc.getWindow().getWidth());
         int winH = Math.max(1, mc.getWindow().getHeight());
 
-        // R：poly 在门坐标的包围矩形（hole 是 rA/up 上的矩形，poly ⊆ hole → R ⊆ hole）
         Direction facing = entry.facing;
         Vec3 rA = new Vec3(facing.getClockWise().getStepX(), 0, facing.getClockWise().getStepZ());
         Vec3 center = entry.hole.tl().add(entry.hole.tr()).add(entry.hole.br()).add(entry.hole.bl()).scale(0.25);
@@ -564,11 +482,13 @@ public final class PortalViewManager {
             vMax = Math.max(vMax, rel.y);
         }
         float[] bb = {Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE};
-        for (Vec3 p : poly) { // 裁剪保证在屏内 + near 前，直接投影
+        for (Vec3 p : poly) {
             projectInto(bb, p, view, proj, SCRATCH_V3, SCRATCH_P4);
         }
         for (double[] uv : new double[][]{{uMin, vMin}, {uMax, vMin}, {uMax, vMax}, {uMin, vMax}}) {
-            // R 四角可能落到 near 后（包围盒松弛），projectInto 内部过滤
+            // R 四角可能落到 near 后（包围盒松弛）。★ 修复：projectInto 内部
+            // 会把 near 后的点沿视线拉到近平面再投影，而非丢弃——原实现丢弃
+            // 让包围盒偏小，FBO 尺寸不足，贴脸斜视时门内画面边缘出黑洞。
             projectInto(bb, center.add(rA.scale(uv[0])).add(0, uv[1], 0), view, proj, SCRATCH_V3, SCRATCH_P4);
         }
         int needW = Math.round((bb[2] - bb[0]) * 0.5f * winW);
@@ -581,7 +501,12 @@ public final class PortalViewManager {
 
     private static void projectInto(float[] bb, Vec3 p, Matrix4f view, Matrix4f proj, Vector3f v3, Vector4f p4) {
         view.transformPosition(v3.set((float) p.x, (float) p.y, (float) p.z));
-        if (-v3.z <= 0.05f) return;
+        // ★ 修复：near 后的点不再丢弃，沿相机视线拉到近平面再投影。
+        //   原实现 `if (-v3.z <= 0.05f) return;` 会让包围盒丢角，FBO 偏小。
+        if (-v3.z <= 0.05f) {
+            if (-v3.z <= 1.0e-6f) return;   // 点在相机平面上或之后：方向无效，放弃
+            v3.mul(0.05f / -v3.z);          // 视图空间沿 -Z 缩放到 near 平面
+        }
         p4.set(v3.x, v3.y, v3.z, 1f);
         proj.transform(p4);
         if (p4.w <= 0f) return;
@@ -620,57 +545,31 @@ public final class PortalViewManager {
         }
     }
 
-    /** 请求作废门洞缓存（资源重载时调）。下一帧 {@link #renderOffscreenPass} 消费并重建。 */
     public void requestInvalidate() {
         invalidateRequested = true;
     }
 
-    /**
-     * 单门整帧渲染：vanilla 提取+绘制，输出进该门的 FBO。
-     *
-     * <p>视角端三件套（PortalCamera / 钉洞 Frustum / 穿门多边形映射）原样保留——
-     * computeQuadUvs 依赖 quadVp 入缓存。内容端全部交给
-     * {@link PortalDimRenderContext#render}（per-dim 复用的 lr2/extractor2/cam2；
-     * fog / 投影 UBO / 帧资源池为全维度共享）。
-     *
-     * <p>闸门联动：{@link PortalDimRenderContext#obtain} 干旱期对「需要新建」
-     * 的维度返回 null、{@link PortalDimRenderContext#render} 入口有保险带——
-     * 两条失败路径都返回 false，quadVp 保持上帧值，冻结显示的 UV 与
-     * 上帧 FBO 内容继续自洽（先写 quadVp 再拒绘会让新 UV 采旧画面，贴回错位）。
-     */
     private boolean doRenderToTarget(CacheEntry entry, CameraRenderState camera, List<Vec3> localPoly, Vec3 eyeEff) {
-        ClientLevel prepared = entry.sourceLevel;
-        PortalDimRenderContext ctx = PortalDimRenderContext.obtain(prepared);
-        if (ctx == null) return false; // 干旱期不新建上下文：本帧该门无门景，冻结显示兜底
-
         PortalCamera portalCam = new PortalCamera(
                 entry.hole, entry.facing, entry.remoteHole, entry.remoteFacing, eyeEff);
-
-        // 可见多边形穿门映射到对侧门平面——视锥只钉这片，而不是整个门洞
         List<Vec3> remotePoly = new ArrayList<>(localPoly.size());
         for (Vec3 p : localPoly) {
             remotePoly.add(PortalCamera.mapThroughPortal(
                     entry.hole, entry.facing, entry.remoteHole, entry.remoteFacing, p));
         }
-
         PortalCamera.Frustum frustum = new PortalCamera.Frustum(portalCam, remotePoly, entry.remoteHole, camera.depthFar);
         if (!frustum.valid) {
             return false;
         }
-
-        if (!ctx.render(portalCam, frustum, entry.framebuffer.getTarget(),
-                entry.framebuffer.width(), entry.framebuffer.height(), camera)) {
+        PortalDimRenderContext ctx = PortalDimRenderContext.obtain(entry.sourceLevel);
+        if (ctx == null) return false;
+        if (!ctx.render(portalCam, frustum, entry.framebuffer.getTarget(), entry.framebuffer.width(), entry.framebuffer.height(), camera)) {
             return false;
         }
         entry.quadVp = new Matrix4f(frustum.projectionMatrix).mul(portalCam.viewMatrix);
         return true;
     }
 
-    /**
-     * 主相机屏幕棱锥的有效眼位。26.3 的视角摇晃（bob）以视图空间平移乘进投影矩阵，
-     * 等价于相机位于 pos − R⁻¹·t；FBO 视锥必须用这个眼位，否则门内画面相对
-     * 门框有 bob 幅度的错位，贴门时被放大成剧烈晃动。
-     */
     private static Vec3 effectiveEyePos(CameraRenderState camera) {
         var opts = Minecraft.getInstance().gameRenderer.gameRenderState().optionsRenderState;
         float tX = 0.0F, tY = 0.0F;
@@ -689,18 +588,6 @@ public final class PortalViewManager {
         return new Vec3(camera.pos.x - worldBob.x, camera.pos.y - worldBob.y, camera.pos.z - worldBob.z);
     }
 
-    /**
-     * 主 pass：FBO 画面贴回门洞 quad。
-     *
-     * <p>UV 由对面门洞 4 角点经本帧视锥投影得出（正对门中心时退化为 0..1；
-     * 斜视时 quad 对应 FBO 的斜投影梯形本身，楔形清屏区与透视畸变一并消除）。
-     * GPU 对平面 quad 透视校正插值，4 角正确即整幅 homography 正确。
-     * 冻结显示的门沿用上帧 quadVp——与上帧 FBO 内容自洽，
-     * UV 映射依旧正确（有界的视差滞后，无撕裂）。
-     *
-     * <p>不受闸门约束：本 pass 无大额分配（quadBuffer 复用，仅几十字节），
-     * 且干旱期冻结门全靠这里把上帧画面贴回门洞。
-     */
     public void renderPortalQuad(RenderPass pass) {
         var mc = Minecraft.getInstance();
         if (mc.level == null) return;
@@ -716,7 +603,6 @@ public final class PortalViewManager {
                 camMat, new Vector4f(1, 1, 1, 1), new Vector3f(), new Matrix4f());
         pass.setUniform("DynamicTransforms", transform);
 
-        // 管线全程同一个，出循环（原来每门 setPipeline 一次）
         var pipeline = RenderSystem.getCompiledPipeline(PORTAL_PLANE);
         pass.setPipeline(pipeline);
 
@@ -729,8 +615,6 @@ public final class PortalViewManager {
             if (entry.quadBuffer == null || entry.quadHole != entry.hole
                     || quadAlphaOf(entry) != entry.lastQuadAlpha
                     || uvsChanged(uvs, entry.lastQuadUvs)) {
-                // 复用 GpuBuffer，只覆写数据：转视角时 UV 每帧变，原来走
-                // close → createBuffer → 上传的循环，纯驱动端 churn
                 ByteBufferBuilder bb = new ByteBufferBuilder(256);
                 try {
                     BufferBuilder builder = new BufferBuilder(
@@ -776,18 +660,13 @@ public final class PortalViewManager {
         }
     }
 
-    /**
-     * 门洞 4 角的 FBO 采样 UV。角对应由 180° 旋转穿门映射推导：
-     * 本地 tl ↔ 远端 tr、tr ↔ tl、br ↔ bl、bl ↔ br（虚拟相机从远端门洞背面朝 fB 看）。
-     * 返回下标：0=tl, 1=tr, 2=br, 3=bl。
-     */
     private static float[][] computeQuadUvs(CacheEntry entry) {
         Matrix4f vp = entry.quadVp;
         Vec3[] remoteCorners = {
-                entry.remoteHole.tr(), // ↔ 本地 tl
-                entry.remoteHole.tl(), // ↔ 本地 tr
-                entry.remoteHole.bl(), // ↔ 本地 br
-                entry.remoteHole.br()  // ↔ 本地 bl
+                entry.remoteHole.tr(),
+                entry.remoteHole.tl(),
+                entry.remoteHole.bl(),
+                entry.remoteHole.br()
         };
         float[][] uvs = new float[4][2];
         for (int i = 0; i < 4; i++) {
@@ -800,11 +679,16 @@ public final class PortalViewManager {
         return uvs;
     }
 
+    /**
+     * ★ 修复：浮点精确比较改为 epsilon。原实现 `uv[0] != last[k++]`
+     * 在静止视角下浮点尾部噪声也会触发 quad buffer 重建 + map/unmap，
+     * Vulkan 上 map 非持久化内存可能触发同步。1e-5 对应亚像素级变化，视觉无感。
+     */
     private static boolean uvsChanged(float[][] uvs, float[] last) {
         if (last == null) return true;
         int k = 0;
         for (float[] uv : uvs) {
-            if (uv[0] != last[k++] || uv[1] != last[k++]) return true;
+            if (Math.abs(uv[0] - last[k++]) > 1e-5f || Math.abs(uv[1] - last[k++]) > 1e-5f) return true;
         }
         return false;
     }
@@ -828,11 +712,6 @@ public final class PortalViewManager {
                 .setColor(color);
     }
 
-    /**
-     * mask 消费的本帧孔洞集合：只含 activeThisFrame（与 quad 同源，含冻结显示门）；
-     * fade 进行中（alpha &lt; 1）摘出，让洞后真实地形透出配合半透明 quad。
-     * 必须在同一帧 renderOffscreenPass 之后调用。
-     */
     public Collection<PortalDoorHole.DoorHole> getActiveHoles() {
         List<PortalDoorHole.DoorHole> holes = new ArrayList<>(cache.size());
         for (CacheEntry entry : cache.values()) {

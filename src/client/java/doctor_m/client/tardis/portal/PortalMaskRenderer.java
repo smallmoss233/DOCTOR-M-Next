@@ -38,7 +38,11 @@ public class PortalMaskRenderer {
         }
 
         long revision = PortalViewManager.get().holeRevision();
-        if (buffer == null || revision != bufferRevision) {
+        // ★ 修复：额外检查 quadCount != holes.size()。正常情况下 holeRevision
+        // 已覆盖集合变化（PortalViewManager 的 displayedSig 逻辑会 bump），
+        // 但这是安全网——如果未来有新的 holes 过滤路径忘了 bump revision，
+        // 这里强制重建，避免 drawIndexed 数超过 VBO 实际 quad 数（画到越界）。
+        if (buffer == null || revision != bufferRevision || quadCount != holes.size()) {
             closeBuffer();
             buffer = buildBuffer(holes);
             bufferRevision = revision;

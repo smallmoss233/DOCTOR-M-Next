@@ -2,6 +2,7 @@ package doctor_m.tardis.flight;
 
 import doctor_m.register.DMSounds;
 import doctor_m.tardis.TardisManager;
+import doctor_m.tardis.console.control.ControlTypes;
 import doctor_m.tardis.console.control.behavior.LandingFacingBehavior;
 import doctor_m.tardis.console.control.behavior.StabilizerBehavior;
 import doctor_m.tardis.data.TardisData;
@@ -12,6 +13,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
 
 /**
  * 飞行状态机。
@@ -127,13 +129,18 @@ public final class TardisFlight {
     public static boolean startLanding(MinecraftServer server, TardisData data) {
         if (data.state() != TardisState.FLYING) return false;
 
-        // 立刻结算落点，让后续音效与门都发生在最终位置
         applyDestination(server, data);
-        TardisFlightEffects.placeExterior(server, data);
 
+        ServerLevel level = server.getLevel(data.exteriorDim());
+        if (level != null) {
+            BlockPos pos = LandingScan.vertical(level, data.exteriorPos(), data);
+            Direction facing = LandingScan.facing(level, pos, data.exteriorFacing(), data);
+            data.setExterior(data.exteriorDim(), pos, facing);
+        }
+
+        TardisFlightEffects.placeExterior(server, data);
         data.setState(TardisState.LANDING, LANDING_TICKS);
         TardisManager.getRegistry(server).setDirty();
-
         TardisFlightEffects.playSound(server, data, DMSounds.MAT, 1.0f, 1.0f);
         return true;
     }
@@ -141,6 +148,7 @@ public final class TardisFlight {
     public static boolean startCrash(MinecraftServer server, TardisData data) {
         if (data.state() != TardisState.FLYING) return false;
         data.clearDestination();
+        TardisManager.setControlTier(server, data, ControlTypes.THROTTLE.id(), 0);
         data.setThrottle(0);
         applyDestination(server, data);
         TardisFlightEffects.placeExterior(server, data);
@@ -185,16 +193,16 @@ public final class TardisFlight {
     private static void tickFlying(MinecraftServer server, TardisData data, int remaining) {
         boolean arrived = tickMovement(server, data);
 
-        // ★ 稳定器自动降落：抵达目的地 → 直接进 LANDING。
-        //   MAT 音效 / 罗盘朝向（applyDestination）/ 400t 倒计时全部复用 startLanding。
+        // ★ 稳定器自动降落：抵达 → 稳定器收油门（杆动画归零）→ LANDING。
         if (arrived && StabilizerBehavior.isActive(data)) {
+            // 走广播版归零：数据 + 杆一起落。直写不广播，杆会一直停在第三格。
+            TardisManager.setControlTier(server, data, ControlTypes.THROTTLE.id(), 0);
             startLanding(server, data);
             TardisManager.getRegistry(server).setDirty();
             TardisFlightEffects.broadcastInteriorMessage(server, data,
                     Component.translatable("message.doctor_m.stabilizer.auto_landing")
                             .withStyle(ChatFormatting.AQUA));
-            return;   // ★ 必须立刻 return：下面的 setStateTicks(remaining) 会把
-            //   刚设好的 400t 降落倒计时覆盖成飞行音效的 50t 计时！
+            return;
         }
 
         // 油门归零 → 立即降落（不等倒计时）
@@ -219,6 +227,7 @@ public final class TardisFlight {
         }
         data.setState(TardisState.STANDBY, 0);
         data.setThrottle(0);
+        TardisManager.setControlTier(server, data, ControlTypes.THROTTLE.id(), 0);
         TardisManager.getRegistry(server).setDirty();
     }
 

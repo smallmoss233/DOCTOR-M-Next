@@ -292,61 +292,68 @@ public final class PortalDimRenderContext {
         cull.prepare(portalCam.position.x, portalCam.position.y, portalCam.position.z);
         camAcc.doctor_m$setCullFrustum(cull);
 
-        // ---- 2. 提取（先相机后 level，最后粒子）----
-        this.camera.extractRenderState(this.renderState.cameraRenderState, deltaTracker);
-        this.extractor.extract(deltaTracker, this.camera, partialTick);
-        // 提取预加载池的粒子状态
-        StpClientState.extractParticles(this.level, this.renderState, cull, this.camera, partialTick);
-
-        // ---- 3. extract 后只覆写投影（oblique 近平面钉在门洞上）----
-        CameraRenderState cs = this.renderState.cameraRenderState;
-        cs.projectionMatrix.set(frustum.projectionMatrix);
-
-        // ---- 4. 雾 ----
-        cs.fogType = this.camera.getFluidInCamera();
-        cs.fogData = SHARED_FOG.setupFog(this.camera, mc.options.getEffectiveRenderDistance(), deltaTracker, 0.0F, this.level);
-
-        // ★ 雾带钉在加载半径末端：只雾化地形边缘，中近景通透。
-        // 绝不再按 start/end 比例缩——那是给 512 格渲染距离设计的。
-        // （流体雾例外：水下/岩浆雾是 vanilla 短距雾，别覆盖）
-        if (cs.fogType == FogType.NONE) { // 枚举名以你 26.3 的实际为准
-            float loadedRadius = PORTAL_CHUNK_RADIUS * 16.0F;
-            cs.fogData.environmentalStart = loadedRadius * 0.88F;
-            cs.fogData.environmentalEnd = loadedRadius * 0.99F;
-        }
-
-        // TARDIS 维度兜底：无天空维度给室内暗色 + 远距淡出
-        if (this.level.dimension().identifier().getPath().contains("tardis")) {
-            cs.fogData.color.set(0.1f, 0.1f, 0.15f, 1.0f);
-            if (cs.fogType == FogType.NONE) {
-                cs.fogData.environmentalStart = PORTAL_CHUNK_RADIUS * 16.0F * 0.88F;
-                cs.fogData.environmentalEnd = PORTAL_CHUNK_RADIUS * 16.0F;
-            }
-        }
-
-        // ---- 5. 全局槽写门户值（vanilla extract/render 稍后全部自愈）----
-        long dayTime = StpClientState.dayTimeFor(this.level.dimension().identifier());
-        if (dayTime < 0) dayTime = this.level.getGameTime();
-        ((GameRendererAccessor) mc.gameRenderer).doctor_m$getGlobalSettingsUniform().update(
-                width, height, 0.75D, dayTime, partialTick, 0, portalCam.position, false);
-        // ★ 修复：setProjectionMatrix 移入 PortalTarget.push 窗口内（见下）。
-        //   原实现在 push 之前设全局投影——窗口外若有外部 mixin 读投影，
-        //   会读到门户的矩阵。push 之后任何渲染都进 FBO，读到的投影本就该
-        //   是门户的，语义自洽。
-
-        // ---- 6. 绘制：重定向窗口内，vanilla frame graph 整帧进 FBO ----
-        SHARED_FOG.updateBuffer(cs.fogData);
-        GpuBufferSlice terrainFog = SHARED_FOG.getBuffer(FogRenderer.FogMode.WORLD);
-        // 雾效 UBO 必须绑到全局 Shader 状态，否则地形和粒子管线取不到门户内的雾效
-        RenderSystem.setShaderFog(terrainFog);
-        PortalTarget.push(target);
+        PortalPassContext.push();
         try {
-            RenderSystem.setProjectionMatrix(
-                    SHARED_PROJECTION.getBuffer(frustum.projectionMatrix), ProjectionType.PERSPECTIVE);
-            this.levelRenderer.render(
-                    SHARED_POOL, false, cs, terrainFog, cs.fogData.color, true, false);
+            // ---- 2. 提取（先相机后 level，最后粒子）----
+            this.camera.extractRenderState(this.renderState.cameraRenderState, deltaTracker);
+            this.extractor.extract(deltaTracker, this.camera, partialTick);
+            // 提取预加载池的粒子状态
+            StpClientState.extractParticles(this.level, this.renderState, cull, this.camera, partialTick);
+
+            // ---- 3. extract 后只覆写投影（oblique 近平面钉在门洞上）----
+            CameraRenderState cs = this.renderState.cameraRenderState;
+            cs.projectionMatrix.set(frustum.projectionMatrix);
+
+            // ---- 4. 雾 ----
+            cs.fogType = this.camera.getFluidInCamera();
+            cs.fogData = SHARED_FOG.setupFog(this.camera, mc.options.getEffectiveRenderDistance(), deltaTracker, 0.0F, this.level);
+
+            // ★ 雾带钉在加载半径末端：只雾化地形边缘，中近景通透。
+            // 绝不再按 start/end 比例缩——那是给 512 格渲染距离设计的。
+            // （流体雾例外：水下/岩浆雾是 vanilla 短距雾，别覆盖）
+            if (cs.fogType == FogType.NONE) { // 枚举名以你 26.3 的实际为准
+                float loadedRadius = PORTAL_CHUNK_RADIUS * 16.0F;
+                cs.fogData.environmentalStart = loadedRadius * 0.88F;
+                cs.fogData.environmentalEnd = loadedRadius * 0.99F;
+            }
+
+            // TARDIS 维度兜底：无天空维度给室内暗色 + 远距淡出
+            if (this.level.dimension().identifier().getPath().contains("tardis")) {
+                cs.fogData.color.set(0.1f, 0.1f, 0.15f, 1.0f);
+                if (cs.fogType == FogType.NONE) {
+                    cs.fogData.environmentalStart = PORTAL_CHUNK_RADIUS * 16.0F * 0.88F;
+                    cs.fogData.environmentalEnd = PORTAL_CHUNK_RADIUS * 16.0F;
+                }
+            }
+
+            // ---- 5. 全局槽写门户值（vanilla extract/render 稍后全部自愈）----
+            long dayTime = StpClientState.dayTimeFor(this.level.dimension().identifier());
+            if (dayTime < 0) dayTime = this.level.getGameTime();
+            ((GameRendererAccessor) mc.gameRenderer).doctor_m$getGlobalSettingsUniform().update(
+                    width, height, 0.75D, dayTime, partialTick, 0, portalCam.position, false);
+            // ★ setProjectionMatrix 在 PortalTarget.push 窗口内设置：
+            //   窗口外读投影语义明确（仍是主世界），窗口内读到的就是门户矩阵。
+
+            // ---- 6. 绘制：重定向窗口内，vanilla frame graph 整帧进 FBO ----
+            SHARED_FOG.updateBuffer(cs.fogData);
+            GpuBufferSlice terrainFog = SHARED_FOG.getBuffer(FogRenderer.FogMode.WORLD);
+            // 雾效 UBO 必须绑到全局 Shader 状态，否则地形和粒子管线取不到门户内的雾效
+            RenderSystem.setShaderFog(terrainFog);
+
+            PortalTarget.push(target);
+            try {
+                RenderSystem.setProjectionMatrix(
+                        SHARED_PROJECTION.getBuffer(frustum.projectionMatrix), ProjectionType.PERSPECTIVE);
+                this.levelRenderer.render(
+                        SHARED_POOL, false, cs, terrainFog, cs.fogData.color, true, false);
+            } finally {
+                PortalTarget.pop();
+            }
         } finally {
-            PortalTarget.pop();
+            // ★ 必须与外层 push 配对：extract 或 render 抛异常时也要复位，
+            //   否则 ThreadLocal 残留会让主视角渲染也走 no-op（主视角需要
+            //   vanilla offset 保证玩家脚下区块不被剔除）。
+            PortalPassContext.pop();
         }
         return true;
     }

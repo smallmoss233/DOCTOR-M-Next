@@ -16,7 +16,8 @@
       "ClientLevelMixin",
       "CampfireSmokeParticleMixin",
       "ParticleEngineMixin",
-      "FrustumMixin"
+      "FrustumMixin",
+      "accessor.MinecraftAccessor"
     ],
 	"injectors": {
 		"defaultRequire": 1

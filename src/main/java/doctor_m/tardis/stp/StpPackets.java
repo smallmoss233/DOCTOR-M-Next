@@ -83,6 +83,7 @@ public final class StpPackets {
                 buf.writeFloat(v.rainStrength());
             }
         };
+
         @Override
         public Type<? extends CustomPacketPayload> type() {
             return PREPARE_S2C;
@@ -103,6 +104,7 @@ public final class StpPackets {
                 StpChunkRequestC2S::chunkZ,
                 StpChunkRequestC2S::new
         );
+
         @Override
         public Type<? extends CustomPacketPayload> type() {
             return CHUNK_REQUEST_C2S;
@@ -126,6 +128,7 @@ public final class StpPackets {
                 StpChunkS2C::packetData,
                 StpChunkS2C::new
         );
+
         @Override
         public Type<? extends CustomPacketPayload> type() {
             return CHUNK_S2C;
@@ -157,6 +160,7 @@ public final class StpPackets {
                 StpEntitiesS2C::nbtData,
                 StpEntitiesS2C::new
         );
+
         @Override
         public Type<? extends CustomPacketPayload> type() {
             return ENTITIES_S2C;
@@ -164,13 +168,25 @@ public final class StpPackets {
     }
 
     /**
-     * 服务端 → 客户端：影世界实体增量流（10Hz）。只含"动了"的实体与"消失"的
-     * uuid，静止实体零字节。玩家与 Mob 同流——玩家的创建走快照 Players 列表，
-     * <b>驱动共用这条流</b>：lerpTo 写目标、原版 3-tick 插值（由客户端
-     * tickShadowWorld 的实体 tick 推进）把 10Hz 抹成逐帧平滑。
+     * 服务端 → 客户端：影世界实体增量流（10Hz）。只含「动了 / 有事件」的实体
+     * 与「消失」的 uuid，静止实体零字节。玩家与 Mob 同流——玩家的创建走快照
+     * Players 列表，<b>驱动共用这条流</b>：lerpTo 写目标、原版 3-tick 插值
+     * （由客户端 tickShadowWorld 的实体 tick 推进）把 10Hz 抹成逐帧平滑。
      *
-     * <p>对未知 uuid 的增量客户端静默丢弃（新建实体最迟 10s 随快照出现）。
-     * pose/flags 只有 RemotePlayer 消费；Mob 姿态客户端自算。
+     * <p><b>flags 语义（v2 战斗可见性）</b>：
+     * bit0 {@link #FLAG_SPRINT SPRINT} = 状态位，随条目携带；
+     * bit1 {@link #FLAG_SWING SWING} / bit2 {@link #FLAG_HURT HURT} = 事件位，
+     * 只在事件<b>发生沿</b>上出现一次（服务端 StpDeltaStream 做沿检测并每拍
+     * 回写状态位），客户端按一次性触发消费——红闪/挥击时长由影世界 tick
+     * 自主递减，与服务端一致，不要当持续状态重复触发；
+     * bit3 {@link #FLAG_DEAD DEAD} = 状态迁移：进入濒死（一次），驱动客户端
+     * 倒地动画，尸体最终由 gone 列表收走。
+     * codec 零改动——flags 字节早就在线上，v2 是纯语义升级，新旧包互通。
+     *
+     * <p>对未知 uuid 的增量进客户端 pendingDelta 积压、快照落地后回放
+     * （丢弃 = 实体永远停在快照位置）。pose 只有 RemotePlayer 消费
+     * （Mob 姿态客户端自算）；flags 的事件位全实体消费、SPRINT 位只有
+     * RemotePlayer 消费（见 StpClientState.applyOneDelta / applyPlayerDelta）。
      * pose 是 Pose.ordinal()——收发两端同 jar，枚举序一致。
      */
     public record StpEntityDeltaS2C(
@@ -178,9 +194,14 @@ public final class StpPackets {
             List<Entry> entries,
             List<UUID> gone
     ) implements CustomPacketPayload {
-        public static final byte FLAG_SPRINT = 1;
-        /** 单实体增量：绝对坐标 + 身体/头/俯仰 + 姿态序号 + 标志位。 */
+        public static final byte FLAG_SPRINT = 1;   // 状态：疾跑（RemotePlayer 消费）
+        public static final byte FLAG_SWING  = 2;  // 事件：自上一条目起挥了手（沿上一次）
+        public static final byte FLAG_HURT   = 4;  // 事件：自上一条目起受了伤（沿上一次）
+        public static final byte FLAG_DEAD   = 8;  // 状态迁移：进入濒死（一次），倒地驱动
+
+        /** 单实体增量：绝对坐标 + 身体/头/俯仰 + 姿态序号 + 标志位（语义见外层 javadoc）。 */
         public record Entry(UUID uuid, float x, float y, float z, float bodyYaw, float headYaw, float pitch, byte pose, byte flags) {}
+
         public static final StreamCodec<RegistryFriendlyByteBuf, StpEntityDeltaS2C> STREAM_CODEC = new StreamCodec<>() {
             @Override
             public StpEntityDeltaS2C decode(RegistryFriendlyByteBuf buf) {
@@ -206,6 +227,7 @@ public final class StpPackets {
                 }
                 return new StpEntityDeltaS2C(dim, entries, gone);
             }
+
             @Override
             public void encode(RegistryFriendlyByteBuf buf, StpEntityDeltaS2C v) {
                 Identifier.STREAM_CODEC.encode(buf, v.dimensionId());
@@ -227,6 +249,7 @@ public final class StpPackets {
                 }
             }
         };
+
         @Override
         public Type<? extends CustomPacketPayload> type() {
             return DELTA_S2C;

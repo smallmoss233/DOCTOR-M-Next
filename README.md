@@ -2,6 +2,8 @@
 
 ---
 
+![dmn_log.png](Promotion/dmn_log.png)
+
 ## 关于
 
 **DOCTOR M-Next (DMN)**是为新版本 Minecraft 开发的《神秘博士》模组，将《神秘博士》中的内容带入 Minecraft 。

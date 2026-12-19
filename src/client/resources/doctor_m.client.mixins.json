@@ -3,9 +3,9 @@
 	"package": "doctor_m.client.mixin",
 	"compatibilityLevel": "JAVA_25",
 	"client": [
-      "ClientPacketListenerMixin",
-      "GameRendererMixin",
-      "LevelRendererMixin",
+      "portal.ClientPacketListenerMixin",
+      "portal.GameRendererMixin",
+      "portal.LevelRendererMixin",
       "accessor.CameraAccessor",
       "accessor.ClientLevelAccessor",
       "accessor.ClientPacketListenerAccessor",
@@ -13,10 +13,10 @@
       "accessor.LevelRendererAccessor",
       "accessor.ParticleEngineAccessor",
       "accessor.ParticleAccessor",
-      "ClientLevelMixin",
-      "CampfireSmokeParticleMixin",
-      "ParticleEngineMixin",
-      "FrustumMixin",
+      "portal.ClientLevelMixin",
+      "portal.CampfireSmokeParticleMixin",
+      "portal.ParticleEngineMixin",
+      "portal.FrustumMixin",
       "accessor.MinecraftAccessor"
     ],
 	"injectors": {

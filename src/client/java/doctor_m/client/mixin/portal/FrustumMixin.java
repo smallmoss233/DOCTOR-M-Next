@@ -1,4 +1,4 @@
-package doctor_m.client.mixin;
+package doctor_m.client.mixin.portal;
 
 import doctor_m.client.tardis.portal.PortalPassContext;
 import net.minecraft.client.renderer.culling.Frustum;
@@ -37,8 +37,8 @@ public class FrustumMixin {
     private static final double WORLD_BOUND = 3.1e7;
     private static final double Y_BOUND = 1.0e4;
     private static final int MAX_OFFSET_ITERATIONS = 1024;
-
-    private static long doctor_m$livelockEvents = 0;
+    /** 仅用于错误日志限流（每 256 次活锁打 1 条） */
+    private static int doctor_m$livelockEvents = 0;
 
     @Shadow private FrustumIntersection intersection;
     @Shadow private Vector4f viewVector;
@@ -48,40 +48,30 @@ public class FrustumMixin {
 
     @Inject(
             method = "offsetToFullyIncludeCameraCube(I)Lnet/minecraft/client/renderer/culling/Frustum;",
-            at = @At("HEAD"),
-            cancellable = true
+            at = @At("HEAD"), cancellable = true
     )
     private void doctor_m$guardedOffsetToFullyIncludeCameraCube(int cubeSize, CallbackInfoReturnable<Frustum> cir) {
         Frustum self = (Frustum) (Object) this;
 
+        // ---- 守卫：portal 期间 no-op（剔除方向反转问题）----
         if (PortalPassContext.isActive()) {
             cir.setReturnValue(self);
             return;
         }
-
         // ---- 守卫 0：cubeSize 必须为正 ----
         if (cubeSize <= 0) {
             cir.setReturnValue(self);
             return;
         }
-
-        // ---- 守卫 1：相机坐标必须有限 ----
-        if (!Double.isFinite(camX) || !Double.isFinite(camY) || !Double.isFinite(camZ)) {
+        // ---- 守卫 1+2：相机坐标有限且在世界边界内 ----
+        if (!Double.isFinite(camX) || !Double.isFinite(camY) || !Double.isFinite(camZ)
+                || Math.abs(camX) > WORLD_BOUND || Math.abs(camY) > Y_BOUND || Math.abs(camZ) > WORLD_BOUND) {
             cir.setReturnValue(self);
             return;
         }
-
-        // ---- 守卫 2：相机坐标必须在世界边界内 ----
-        if (Math.abs(camX) > WORLD_BOUND || Math.abs(camY) > Y_BOUND || Math.abs(camZ) > WORLD_BOUND) {
-            cir.setReturnValue(self);
-            return;
-        }
-
         // ---- 守卫 3：viewVector 必须有效且非零 ----
         if (viewVector == null
-                || !Float.isFinite(viewVector.x)
-                || !Float.isFinite(viewVector.y)
-                || !Float.isFinite(viewVector.z)
+                || !Float.isFinite(viewVector.x) || !Float.isFinite(viewVector.y) || !Float.isFinite(viewVector.z)
                 || (viewVector.x == 0f && viewVector.y == 0f && viewVector.z == 0f)) {
             cir.setReturnValue(self);
             return;
@@ -91,35 +81,41 @@ public class FrustumMixin {
         final double originalCamX = camX;
         final double originalCamY = camY;
         final double originalCamZ = camZ;
-
-        double camX1 = Math.floor(camX / (double) cubeSize) * (double) cubeSize;
-        double camY1 = Math.floor(camY / (double) cubeSize) * (double) cubeSize;
-        double camZ1 = Math.floor(camZ / (double) cubeSize) * (double) cubeSize;
-        double camX2 = Math.ceil(camX / (double) cubeSize) * (double) cubeSize;
-        double camY2 = Math.ceil(camY / (double) cubeSize) * (double) cubeSize;
-        double camZ2 = Math.ceil(camZ / (double) cubeSize) * (double) cubeSize;
+        final double cubeSizeD = cubeSize;
+        // 步进向量与 cubeSize 提到循环外，热路径上省掉每次迭代的重复乘法/装箱
+        final double stepX = -viewVector.x * 4.0;
+        final double stepY = -viewVector.y * 4.0;
+        final double stepZ = -viewVector.z * 4.0;
 
         int iter = 0;
         for (; iter < MAX_OFFSET_ITERATIONS; iter++) {
+            double camX1 = Math.floor(camX / cubeSizeD) * cubeSizeD;
+            double camY1 = Math.floor(camY / cubeSizeD) * cubeSizeD;
+            double camZ1 = Math.floor(camZ / cubeSizeD) * cubeSizeD;
+            double camX2 = Math.ceil(camX / cubeSizeD) * cubeSizeD;
+            double camY2 = Math.ceil(camY / cubeSizeD) * cubeSizeD;
+            double camZ2 = Math.ceil(camZ / cubeSizeD) * cubeSizeD;
+
             int result = intersection.intersectAab(
                     (float) (camX1 - camX), (float) (camY1 - camY), (float) (camZ1 - camZ),
                     (float) (camX2 - camX), (float) (camY2 - camY), (float) (camZ2 - camZ));
             if (result == -2) {
                 break;
             }
-            camX -= (double) (viewVector.x * 4.0f);
-            camY -= (double) (viewVector.y * 4.0f);
-            camZ -= (double) (viewVector.z * 4.0f);
+            camX += stepX;
+            camY += stepY;
+            camZ += stepZ;
         }
 
         if (iter >= MAX_OFFSET_ITERATIONS) {
             camX = originalCamX;
             camY = originalCamY;
             camZ = originalCamZ;
-            if ((++doctor_m$livelockEvents & 0xFFL) == 1L) {
-                System.err.println("[doctor_m/Frustum] livelock guard tripped, restored cam=("
-                        + camX + "," + camY + "," + camZ + ") viewVector=("
-                        + viewVector.x + "," + viewVector.y + "," + viewVector.z + ")");
+            // 报错点：限流输出（每 256 次活锁 1 条），只带定位所需的最小诊断信息
+            if ((++doctor_m$livelockEvents & 0xFF) == 1) {
+                System.err.println("[doctor_m/Frustum] livelock guard tripped, cam=("
+                        + originalCamX + "," + originalCamY + "," + originalCamZ
+                        + ") viewVector=(" + viewVector.x + "," + viewVector.y + "," + viewVector.z + ")");
             }
         }
 

@@ -1,4 +1,4 @@
-package doctor_m.client.mixin;
+package doctor_m.client.mixin.portal;
 
 import com.mojang.renderpearl.api.commands.RenderPass;
 import doctor_m.client.tardis.portal.PortalTarget;

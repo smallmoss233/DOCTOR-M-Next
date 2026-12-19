@@ -6,11 +6,10 @@ import doctor_m.block.AbstractTardisDoorBlock;
 import doctor_m.register.DMBlocks;
 import doctor_m.tardis.TardisManager;
 import doctor_m.tardis.data.TardisData;
-import mosslib.util.Text;
+import mosslib.core.api.CommandApi;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -40,43 +39,37 @@ public final class TardisLifecycleCommands {
         MinecraftServer server = source.getServer();
         ServerLevel level = player.level();
         Direction facing = player.getDirection();
-
         if (!facing.getAxis().isHorizontal()) {
-            source.sendFailure(Component.translatable("doctor_m.command.tardis.create.bad_facing"));
-            return 0;
+            return CommandApi.fail(source, "doctor_m.command.tardis.create.bad_facing");
         }
-
         BlockPos target = player.blockPosition().relative(facing);
-        if (!level.getBlockState(target).canBeReplaced() || !level.getBlockState(target.above()).canBeReplaced()) {
-            source.sendFailure(Component.translatable("doctor_m.command.tardis.create.no_space"));
-            return 0;
+        if (!level.getBlockState(target).canBeReplaced()
+                || !level.getBlockState(target.above()).canBeReplaced()) {
+            return CommandApi.fail(source, "doctor_m.command.tardis.create.no_space");
         }
-
         if (TardisManager.findByExterior(server, level.dimension(), target) != null) {
-            source.sendFailure(Component.translatable("doctor_m.command.tardis.create.occupied"));
-            return 0;
+            return CommandApi.fail(source, "doctor_m.command.tardis.create.occupied");
         }
-
         TardisData data = TardisManager.createNewTardis(
                 server, player.getUUID(), level.dimension(), target, facing);
+        placeExterior(level, target, facing);
+        if (data.interiorBuilt()) {
+            TardisManager.setDoorOpen(server, data, true);
+        } else {
+            TardisManager.syncDoorAppearance(server, data);
+        }
+        return CommandApi.success(source, true,
+                "doctor_m.command.tardis.create.success", data.id().toString());
+    }
 
+    /** 外门方块落位（下/上半 + 朝向）。 */
+    private static void placeExterior(ServerLevel level, BlockPos target, Direction facing) {
         BlockState lower = DMBlocks.TARDIS_EXTERIOR.defaultBlockState()
                 .setValue(AbstractTardisDoorBlock.HALF, DoubleBlockHalf.LOWER)
                 .setValue(AbstractTardisDoorBlock.FACING, facing)
                 .setValue(AbstractTardisDoorBlock.OPEN, false);
         level.setBlock(target, lower, 3);
         level.setBlock(target.above(), lower.setValue(AbstractTardisDoorBlock.HALF, DoubleBlockHalf.UPPER), 3);
-
-        if (data.interiorBuilt()) {
-            TardisManager.setDoorOpen(server, data, true);
-        } else {
-            TardisManager.syncDoorAppearance(server, data);
-        }
-
-        UUID id = data.id();
-        source.sendSuccess(
-                () -> Component.translatable("doctor_m.command.tardis.create.success", id.toString()), true);
-        return 1;
     }
 
     // =========================================================
@@ -88,12 +81,10 @@ public final class TardisLifecycleCommands {
         CommandSourceStack source = ctx.getSource();
         ServerPlayer player = source.getPlayer();
         if (player == null || !TardisManager.teleportInto(player, data)) {
-            source.sendFailure(Component.translatable("doctor_m.command.tardis.tp.fail"));
-            return 0;
+            return CommandApi.fail(source, "doctor_m.command.tardis.tp.fail");
         }
-        source.sendSuccess(() -> Component.translatable(
-                "doctor_m.command.tardis.tp.success", data.id().toString()), false);
-        return 1;
+        return CommandApi.success(source, false,
+                "doctor_m.command.tardis.tp.success", data.id().toString());
     }
 
     // =========================================================
@@ -105,9 +96,8 @@ public final class TardisLifecycleCommands {
         UUID id = data.id();
         TardisManager.delete(source.getServer(), id);
         clearExteriorBlock(source.getServer(), data);
-        source.sendSuccess(() -> Component.translatable(
-                "doctor_m.command.tardis.delete.success", id.toString()), true);
-        return 1;
+        return CommandApi.success(source, true,
+                "doctor_m.command.tardis.delete.success", id.toString());
     }
 
     /** 清掉外门方块（TARDIS 记录删除后，方块不会自己消失）。 */
@@ -132,24 +122,16 @@ public final class TardisLifecycleCommands {
     }
 
     private static int showInfo(CommandSourceStack source, TardisData data) {
-        source.sendSuccess(() -> Component.translatable(
-                "doctor_m.command.tardis.info.header", data.id().toString()), false);
-        source.sendSuccess(() -> Component.translatable(
-                "doctor_m.command.tardis.info.owner",
-                data.owner() == null ? "-" : data.owner().toString()), false);
-        source.sendSuccess(() -> Component.translatable(
-                "doctor_m.command.tardis.info.exterior",
+        CommandApi.success(source, false, "doctor_m.command.tardis.info.header", data.id().toString());
+        CommandApi.success(source, false, "doctor_m.command.tardis.info.owner",
+                data.owner() == null ? "-" : data.owner().toString());
+        CommandApi.success(source, false, "doctor_m.command.tardis.info.exterior",
                 data.exteriorDim().identifier().toString(),
-                data.exteriorPos().toShortString(),
-                data.exteriorFacing().getName()), false);
-        source.sendSuccess(() -> Component.translatable(
-                "doctor_m.command.tardis.info.interior",
-                data.interiorPos().toShortString(),
-                data.interiorFacing().getName()), false);
-        source.sendSuccess(() -> Text.tr(
-                "doctor_m.command.tardis.info.spares", data.spareDoors().size()), false);
-        source.sendSuccess(() -> Component.translatable(
-                "doctor_m.command.tardis.info.state", data.state().getSerializedName()), false);
+                data.exteriorPos().toShortString(), data.exteriorFacing().getName());
+        CommandApi.success(source, false, "doctor_m.command.tardis.info.interior",
+                data.interiorPos().toShortString(), data.interiorFacing().getName());
+        CommandApi.success(source, false, "doctor_m.command.tardis.info.spares", data.spareDoors().size());
+        CommandApi.success(source, false, "doctor_m.command.tardis.info.state", data.state().getSerializedName());
         return 1;
     }
 
@@ -157,18 +139,15 @@ public final class TardisLifecycleCommands {
         CommandSourceStack source = ctx.getSource();
         var all = TardisManager.getRegistry(source.getServer()).all();
         if (all.isEmpty()) {
-            source.sendSuccess(
-                    () -> Component.translatable("doctor_m.command.tardis.list.empty"), false);
+            CommandApi.success(source, false, "doctor_m.command.tardis.list.empty");
             return 0;
         }
         int count = all.size();
-        source.sendSuccess(() -> Text.tr("doctor_m.command.tardis.list.header", count), false);
+        CommandApi.success(source, false, "doctor_m.command.tardis.list.header", count);
         for (TardisData d : all) {
-            source.sendSuccess(() -> Text.tr("doctor_m.command.tardis.list.entry",
-                    d.id().toString(),
-                    d.exteriorDim().identifier().toString(),
-                    d.exteriorPos().toShortString(),
-                    d.spareDoors().size()), false);
+            CommandApi.success(source, false, "doctor_m.command.tardis.list.entry",
+                    d.id().toString(), d.exteriorDim().identifier().toString(),
+                    d.exteriorPos().toShortString(), d.spareDoors().size());
         }
         return count;
     }

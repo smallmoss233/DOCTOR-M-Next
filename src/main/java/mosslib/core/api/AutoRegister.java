@@ -21,8 +21,10 @@ import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
@@ -40,6 +42,17 @@ import java.util.function.Function;
  * <p><b>postRegister 钩子</b>：注册类可声明 {@code static void postRegister()}，
  * 在该类第一次经<b>任意入口</b>完成注册后触发，每类至多一次。
  * 历史教训：旧版钩子只从 items() 接线，走其他入口的类写了钩子静默不跑。
+ * <b>时序注意</b>：一个类经多个入口注册时（如 blocksWithItems + sounds），
+ * 钩子在第一个入口完成时触发，此时后续注册表尚未注册——钩子若依赖
+ * "所有字段都已注册"，请只在最后调用的那个入口对应的类里写钩子，或自查。
+ *
+ * <p><b>泛型核心</b>：{@link #of} / {@link #create} / {@link #registerAll}
+ * 适用于任意 vanilla 注册表；items/blocks/... 只是薄壳。新增类型两行接入：
+ * <pre>{@code
+ * public static void particles(Class<?> clazz) {
+ *     registerAll(clazz, BuiltInRegistries.PARTICLE_TYPE, ParticleType.class);
+ * }
+ * }</pre>
  */
 public final class AutoRegister {
 
@@ -55,42 +68,82 @@ public final class AutoRegister {
     // ==================== ID 追踪 ====================
 
     /** object -> Identifier，扫描时反查 id。
-     *  <b>必须强引用</b>：对象在工厂返回到字段赋值之间只被这张表持有——
-     *  换成弱引用会让 GC 在这个窗口期回收它。别"优化"成 WeakHashMap。
-     *  不清理也不是泄漏：注册对象本来就被注册表终身持有，表不构成增量。 */
+     * <b>必须强引用</b>：对象在工厂返回到字段赋值之间只被这张表持有——
+     * 换成弱引用会让 GC 在这个窗口期回收它。别"优化"成 WeakHashMap。
+     * 不清理也不是泄漏：注册对象本来就被注册表终身持有，表不构成增量。 */
     private static final Map<Object, Identifier> ID_BY_OBJECT = new IdentityHashMap<>();
 
     /** (类, 注册表) 已注册标记：拦重复调用。 */
     private static final Map<Class<?>, Set<Registry<?>>> REGISTERED = new IdentityHashMap<>();
 
     /** postRegister 已触发的类：一个类经多个入口注册时，钩子只跑一次。 */
-    private static final Set<Class<?>> POST_REGISTER_DONE =
-            Collections.newSetFromMap(new IdentityHashMap<>());
+    private static final Set<Class<?>> POST_REGISTER_DONE = Collections.newSetFromMap(new IdentityHashMap<>());
 
-    // ==================== 工厂方法（26.3 必须在构造前 setId） ====================
+    // ==================== 泛型核心（任意注册表类型） ====================
+
+    /** 登记一个<b>已构造</b>对象的注册 id，供扫描注册时反查。
+     *  适用于任何不需要预 setId 的类型（调用方自证 build 用的 key 与
+     *  这里的 modId/id 一致——预构建变体的固有约定）。 */
+    public static <T> T of(String modId, String id, T value) {
+        ID_BY_OBJECT.put(value, Identifier.fromNamespaceAndPath(modId, id));
+        return value;
+    }
+
+    /** 记录 + 工厂构造。适合不需要预 setId 的类型（工厂只收 id），如 SoundEvent。 */
+    public static <T> T create(String modId, String id, Function<Identifier, T> factory) {
+        Identifier ident = Identifier.fromNamespaceAndPath(modId, id);
+        T value = factory.apply(ident);
+        ID_BY_OBJECT.put(value, ident);
+        return value;
+    }
+
+    /** 泛型注册入口：注册类里所有 {@code public static final T} 字段到任意注册表。
+     *  raw Registry 是泛型擦除边界（vanilla 注册表与字段类型无法在编译期对齐
+     *  EntityType<?> 这类通配），收口在这一个方法里。 */
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    public static <T> void registerAll(Class<?> clazz, Registry registry, Class<T> type) {
+        markRegistered(clazz, registry);
+        List<String> problems = new ArrayList<>();
+        int count = 0;
+        for (Field field : clazz.getDeclaredFields()) {
+            if (!isValid(field, type)) continue;
+            T instance = getStaticField(field, type, problems);
+            if (instance == null) continue; // 问题已记录，聚合后统一失败
+            Identifier id = ID_BY_OBJECT.get(instance);
+            if (id == null) {
+                problems.add(field.getName() + " was not created via AutoRegister factory");
+                continue;
+            }
+            Registry.register(registry, id, instance);
+            MossLib.LOGGER.debug("[AutoRegister] Registered {} -> {}", id, clazz.getSimpleName());
+            count++;
+        }
+        failIfProblems(clazz, problems);
+        MossLib.LOGGER.info("[AutoRegister] {} {} from {}",
+                count, registry.key().identifier(), clazz.getSimpleName());
+        tryInvokePostRegister(clazz);
+    }
+
+    // ==================== 工厂（26.3 必须在构造前 setId 的类型） ====================
 
     /**
      * 创建一个带注册 id 的 Item。
      * <p>26.3 起 {@link Item.Properties} 必须在构造前通过 {@code setId} 声明注册键，
      * 否则会抛 {@code NullPointerException: Item id not set}。
      *
-     * @param modId 命名空间（使用方自己的 MOD_ID）
-     * @param id 路径，如 {@code "sonic_screwdriver"}
      * @param factory 接收已经带 id 的 {@link Item.Properties}，返回具体 Item 实例
      */
     public static Item item(String modId, String id, Function<Item.Properties, Item> factory) {
         Identifier ident = Identifier.fromNamespaceAndPath(modId, id);
-        ResourceKey<Item> key = ResourceKey.create(Registries.ITEM, ident);
-        Item item = factory.apply(new Item.Properties().setId(key));
+        Item item = factory.apply(new Item.Properties().setId(ResourceKey.create(Registries.ITEM, ident)));
         ID_BY_OBJECT.put(item, ident);
         return item;
     }
 
-    /** 创建一个带注册 id 的 Block。 */
+    /** 创建一个带注册 id 的 Block（同 {@link #item} 的 setId 时机要求）。 */
     public static Block block(String modId, String id, Function<Block.Properties, Block> factory) {
         Identifier ident = Identifier.fromNamespaceAndPath(modId, id);
-        ResourceKey<Block> key = ResourceKey.create(Registries.BLOCK, ident);
-        Block block = factory.apply(Block.Properties.of().setId(key));
+        Block block = factory.apply(Block.Properties.of().setId(ResourceKey.create(Registries.BLOCK, ident)));
         ID_BY_OBJECT.put(block, ident);
         return block;
     }
@@ -102,60 +155,59 @@ public final class AutoRegister {
      */
     public static <T extends EntityType<?>> T entity(String modId, String id,
                                                      Function<ResourceKey<EntityType<?>>, T> factory) {
-        Identifier ident = Identifier.fromNamespaceAndPath(modId, id);
-        T type = factory.apply(ResourceKey.create(Registries.ENTITY_TYPE, ident));
-        ID_BY_OBJECT.put(type, ident);
-        return type;
+        return of(modId, id, factory.apply(ResourceKey.create(Registries.ENTITY_TYPE,
+                Identifier.fromNamespaceAndPath(modId, id))));
     }
 
-    /**
-     * 为已构造的 {@link EntityType} 登记 id。
-     * <p>{@code EntityType.Builder#build(ResourceKey)} 已经处理了 setId，
-     * 这里只负责记录 id 供扫描时反查。<b>调用方自证</b>：build 用的 key
-     * 必须和这里的 modId/id 一致。
-     */
+    /** 为已构造的 {@link EntityType} 登记 id（{@link #of} 的类型薄壳）。 */
     public static <T extends EntityType<?>> T entity(String modId, String id, T type) {
-        ID_BY_OBJECT.put(type, Identifier.fromNamespaceAndPath(modId, id));
-        return type;
+        return of(modId, id, type);
     }
 
     /** 构建并登记一个 {@link BlockEntityType}（推荐，同 {@link #entity(String, String, Function)} 的理由）。 */
     public static <T extends BlockEntityType<?>> T blockEntity(String modId, String id,
                                                                Function<ResourceKey<BlockEntityType<?>>, T> factory) {
-        Identifier ident = Identifier.fromNamespaceAndPath(modId, id);
-        T type = factory.apply(ResourceKey.create(Registries.BLOCK_ENTITY_TYPE, ident));
-        ID_BY_OBJECT.put(type, ident);
-        return type;
+        return of(modId, id, factory.apply(ResourceKey.create(Registries.BLOCK_ENTITY_TYPE,
+                Identifier.fromNamespaceAndPath(modId, id))));
     }
 
-    /** 为已构造的 {@link BlockEntityType} 登记 id（调用方自证 key 一致）。 */
+    /** 为已构造的 {@link BlockEntityType} 登记 id（{@link #of} 的类型薄壳）。 */
     public static <T extends BlockEntityType<?>> T blockEntity(String modId, String id, T type) {
-        ID_BY_OBJECT.put(type, Identifier.fromNamespaceAndPath(modId, id));
-        return type;
+        return of(modId, id, type);
     }
 
-    /** 创建一个带注册 id 的 SoundEvent（variable-range，适合绝大多数音效）。 */
+    /** 创建一个带注册 id 的 SoundEvent（variable-range，适合绝大多数音效）。
+     *  SoundEvent 是正牌 vanilla 注册表（BuiltInRegistries.SOUND_EVENT），
+     *  不需要预 setId，走 {@link #create} 即可。 */
     public static SoundEvent sound(String modId, String id) {
-        Identifier ident = Identifier.fromNamespaceAndPath(modId, id);
-        SoundEvent event = SoundEvent.createVariableRangeEvent(ident);
-        ID_BY_OBJECT.put(event, ident);
-        return event;
+        return create(modId, id, SoundEvent::createVariableRangeEvent);
     }
 
-    // ==================== 公开注册入口 ====================
+    // ==================== 公开注册入口（全部是 registerAll 的薄壳） ====================
 
     /** 注册类里所有 public static final Item 字段。 */
     public static void items(Class<?> clazz) {
-        int count = scan(clazz, Item.class, BuiltInRegistries.ITEM);
-        MossLib.LOGGER.info("[AutoRegister] {} items from {}", count, clazz.getSimpleName());
-        tryInvokePostRegister(clazz);
+        registerAll(clazz, BuiltInRegistries.ITEM, Item.class);
     }
 
     /** 注册类里所有 public static final Block 字段。 */
     public static void blocks(Class<?> clazz) {
-        int count = scan(clazz, Block.class, BuiltInRegistries.BLOCK);
-        MossLib.LOGGER.info("[AutoRegister] {} blocks from {}", count, clazz.getSimpleName());
-        tryInvokePostRegister(clazz);
+        registerAll(clazz, BuiltInRegistries.BLOCK, Block.class);
+    }
+
+    /** 注册所有 EntityType 字段。 */
+    public static void entities(Class<?> clazz) {
+        registerAll(clazz, BuiltInRegistries.ENTITY_TYPE, EntityType.class);
+    }
+
+    /** 注册所有 BlockEntityType 字段。 */
+    public static void blockEntities(Class<?> clazz) {
+        registerAll(clazz, BuiltInRegistries.BLOCK_ENTITY_TYPE, BlockEntityType.class);
+    }
+
+    /** 注册类里所有 public static final SoundEvent 字段。 */
+    public static void sounds(Class<?> clazz) {
+        registerAll(clazz, BuiltInRegistries.SOUND_EVENT, SoundEvent.class);
     }
 
     /**
@@ -164,16 +216,16 @@ public final class AutoRegister {
      */
     public static void blocksWithItems(Class<?> clazz) {
         markRegistered(clazz, BuiltInRegistries.BLOCK);
+        List<String> problems = new ArrayList<>();
         int blocks = 0;
         int items = 0;
         for (Field field : clazz.getDeclaredFields()) {
             if (!isValid(field, Block.class)) continue;
-            Block block = getStaticField(field, Block.class);
+            Block block = getStaticField(field, Block.class, problems);
+            if (block == null) continue;
             Identifier blockId = ID_BY_OBJECT.get(block);
             if (blockId == null) {
-                MossLib.LOGGER.error(
-                        "[AutoRegister] Block {} was not created via AutoRegister.block(), skipping",
-                        field.getName());
+                problems.add(field.getName() + " was not created via AutoRegister.block()");
                 continue;
             }
             Registry.register(BuiltInRegistries.BLOCK, blockId, block);
@@ -185,77 +237,44 @@ public final class AutoRegister {
                 items++;
             }
         }
+        failIfProblems(clazz, problems);
         MossLib.LOGGER.info("[AutoRegister] {} blocks + {} items from {}", blocks, items, clazz.getSimpleName());
-        tryInvokePostRegister(clazz);
-    }
-
-    /** 注册所有 EntityType 字段。 */
-    public static void entities(Class<?> clazz) {
-        int count = scan(clazz, EntityType.class, BuiltInRegistries.ENTITY_TYPE);
-        MossLib.LOGGER.info("[AutoRegister] {} entities from {}", count, clazz.getSimpleName());
-        tryInvokePostRegister(clazz);
-    }
-
-    /** 注册所有 BlockEntityType 字段。 */
-    public static void blockEntities(Class<?> clazz) {
-        int count = scan(clazz, BlockEntityType.class, BuiltInRegistries.BLOCK_ENTITY_TYPE);
-        MossLib.LOGGER.info("[AutoRegister] {} block entities from {}", count, clazz.getSimpleName());
-        tryInvokePostRegister(clazz);
-    }
-
-    /** 注册类里所有 public static final SoundEvent 字段。 */
-    public static void sounds(Class<?> clazz) {
-        int count = scan(clazz, SoundEvent.class, BuiltInRegistries.SOUND_EVENT);
-        MossLib.LOGGER.info("[AutoRegister] {} sounds from {}", count, clazz.getSimpleName());
         tryInvokePostRegister(clazz);
     }
 
     // ==================== 私有工具 ====================
 
-    /** 通用扫描注册。id 从 {@link #ID_BY_OBJECT} 查，查不到就跳过并报错。 */
-    @SuppressWarnings({"rawtypes", "unchecked"})
-    private static int scan(Class<?> clazz, Class<?> type, Registry registry) {
-        markRegistered(clazz, registry);
-        int count = 0;
-        for (Field field : clazz.getDeclaredFields()) {
-            if (!isValid(field, type)) continue;
-            Object instance = getStaticField(field, type);
-            Identifier id = ID_BY_OBJECT.get(instance);
-            if (id == null) {
-                MossLib.LOGGER.error(
-                        "[AutoRegister] {} was not created via AutoRegister factory, skipping",
-                        field.getName());
-                continue;
-            }
-            Registry.register(registry, id, instance);
-            MossLib.LOGGER.debug("[AutoRegister] Registered {} -> {}", id, clazz.getSimpleName());
-            count++;
-        }
-        return count;
+    /** 聚合所有问题一次性失败：单字段出错通常意味着 init 顺序整体不对，
+     *  逐个 continue 只会把"少注册"拖到运行期才暴露，且只报得出第一个错。 */
+    private static void failIfProblems(Class<?> clazz, List<String> problems) {
+        if (problems.isEmpty()) return;
+        IllegalStateException e = new IllegalStateException("[AutoRegister] " + clazz.getName()
+                + " 有 " + problems.size() + " 个字段未能注册:\n  - " + String.join("\n  - ", problems));
+        MossLib.LOGGER.error("[AutoRegister] registration failed for {}", clazz.getName(), e);
+        throw e;
     }
 
     /** 同一 (类, 注册表) 第二次注册 = 静默替换已注册对象，必须在这里炸响。 */
     private static void markRegistered(Class<?> clazz, Registry<?> registry) {
-        Set<Registry<?>> set = REGISTERED.computeIfAbsent(clazz,
-                c -> Collections.newSetFromMap(new IdentityHashMap<>()));
+        Set<Registry<?>> set = REGISTERED.computeIfAbsent(clazz, c -> Collections.newSetFromMap(new IdentityHashMap<>()));
         if (!set.add(registry)) {
-            throw new IllegalStateException(
-                    "[AutoRegister] " + clazz.getName() + " already registered to this registry — duplicate init call?");
+            throw new IllegalStateException("[AutoRegister] " + clazz.getName()
+                    + " already registered to this registry — duplicate init call?");
         }
     }
 
-    private static <T> T getStaticField(Field field, Class<T> type) {
+    /** 读静态字段；null / 不可访问记入 problems（不再各自抛异常吞掉后续字段的问题）。 */
+    private static <T> T getStaticField(Field field, Class<T> type, List<String> problems) {
         try {
             Object value = field.get(null);
             if (value == null) {
-                MossLib.LOGGER.error("[AutoRegister] Field {} is null. " +
-                        "AutoRegister must be called AFTER field initialization.", field.getName());
-                throw new IllegalStateException("Field " + field.getName() + " is null.");
+                problems.add(field.getName() + " is null — AutoRegister 必须在字段初始化之后调用");
+                return null;
             }
             return type.cast(value);
         } catch (IllegalAccessException e) {
-            MossLib.LOGGER.error("[AutoRegister] Failed to read field: {}", field.getName(), e);
-            throw new RuntimeException("Failed to read field: " + field.getName(), e);
+            problems.add(field.getName() + " 不可访问: " + e);
+            return null;
         }
     }
 
@@ -266,12 +285,11 @@ public final class AutoRegister {
         try {
             method = clazz.getDeclaredMethod("postRegister");
         } catch (NoSuchMethodException e) {
-            return;    // 钩子可选：没写就没事
+            return; // 钩子可选：没写就没事
         }
         if (!Modifier.isStatic(method.getModifiers())) {
             MossLib.LOGGER.error("[AutoRegister] postRegister() must be static in {}", clazz.getName());
-            throw new IllegalStateException(
-                    "postRegister() must be static in " + clazz.getName());
+            throw new IllegalStateException("postRegister() must be static in " + clazz.getName());
         }
         try {
             method.setAccessible(true);

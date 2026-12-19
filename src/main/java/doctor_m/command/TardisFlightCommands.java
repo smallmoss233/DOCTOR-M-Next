@@ -7,11 +7,10 @@ import doctor_m.tardis.TardisManager;
 import doctor_m.tardis.data.TardisData;
 import doctor_m.tardis.data.TardisState;
 import doctor_m.tardis.dimension.TardisDimensions;
-import mosslib.util.Text;
+import mosslib.core.api.CommandApi;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
-import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
@@ -27,6 +26,7 @@ import net.minecraft.world.level.Level;
  * <p>寻址由 {@link TardisCommandSupport#TARDIS} 解析，签名统一 {@code (ctx, data)}。
  */
 public final class TardisFlightCommands {
+
     private TardisFlightCommands() {}
 
     // =========================================================
@@ -43,30 +43,26 @@ public final class TardisFlightCommands {
         // 档位不落盘（旧逻辑会成功写进去还报 success——洞）。归零档放行，无害。
         if (tier > 0 && data.state() == TardisState.CRASHED) {
             TardisManager.startTakeoff(source.getServer(), data);
-            source.sendFailure(Component.translatable("message.doctor_m.tardis.crashed.start_denied"));
-            return 0;
+            return CommandApi.fail(source, "message.doctor_m.tardis.crashed.start_denied");
         }
         data.setThrottle(tier);
         if (tier > 0) {
             data.setParkingBrake(false);
             if (data.state() == TardisState.STANDBY) {
                 if (!TardisManager.startTakeoff(source.getServer(), data)) {
-                    source.sendFailure(Component.translatable("doctor_m.command.tardis.fly.fail"));
-                    return 0;
+                    return CommandApi.fail(source, "doctor_m.command.tardis.fly.fail");
                 }
             }
         }
         TardisManager.getRegistry(source.getServer()).setDirty();
-        source.sendSuccess(() -> Text.tr("doctor_m.command.tardis.throttle.set", tier), true);
-        return 1;
+        return CommandApi.success(source, true, "doctor_m.command.tardis.throttle.set", tier);
     }
 
     static int setParkingBrake(CommandSourceStack source, TardisData data, boolean state) {
         data.setParkingBrake(state);
         TardisManager.getRegistry(source.getServer()).setDirty();
-        source.sendSuccess(() -> Component.translatable(
-                state ? "doctor_m.command.tardis.brake.on" : "doctor_m.command.tardis.brake.off"), true);
-        return 1;
+        return CommandApi.success(source, true,
+                state ? "doctor_m.command.tardis.brake.on" : "doctor_m.command.tardis.brake.off");
     }
 
     // =========================================================
@@ -76,35 +72,39 @@ public final class TardisFlightCommands {
     /** 裸 dest x y z：维度 = 执行者所在维度（附近路径上玩家由寻址层保证非空，兜底仅为编译器）。 */
     static int setDestNearby(CommandContext<CommandSourceStack> ctx, TardisData data) {
         ServerPlayer player = ctx.getSource().getPlayer();
-        ResourceKey<Level> dim = player != null ? player.level().dimension() : ctx.getSource().getLevel().dimension();
-        return doSetDest(ctx.getSource(), data, dim, TardisCommandSupport.readXyz(ctx));
+        ResourceKey<Level> dim = player != null ? player.level().dimension()
+                : ctx.getSource().getLevel().dimension();
+        return doSetDest(ctx.getSource(), data, dim, CommandApi.readXyz(ctx));
     }
 
     static int setDestNearbyWithDim(CommandContext<CommandSourceStack> ctx, TardisData data) {
-        return doSetDestWithDim(ctx.getSource(), data, TardisCommandSupport.readXyz(ctx), StringArgumentType.getString(ctx, "dim"));
+        return doSetDestWithDim(ctx.getSource(), data, CommandApi.readXyz(ctx),
+                StringArgumentType.getString(ctx, "dim"));
     }
 
     /** dest id x y z：控制台可用，维度 = source 所在维度（同旧行为）。 */
     static int setDestById(CommandContext<CommandSourceStack> ctx, TardisData data) {
-        return doSetDest(ctx.getSource(), data, ctx.getSource().getLevel().dimension(), TardisCommandSupport.readXyz(ctx));
+        return doSetDest(ctx.getSource(), data, ctx.getSource().getLevel().dimension(),
+                CommandApi.readXyz(ctx));
     }
 
     static int setDestByIdWithDim(CommandContext<CommandSourceStack> ctx, TardisData data) {
-        return doSetDestWithDim(ctx.getSource(), data, TardisCommandSupport.readXyz(ctx), StringArgumentType.getString(ctx, "dim"));
+        return doSetDestWithDim(ctx.getSource(), data, CommandApi.readXyz(ctx),
+                StringArgumentType.getString(ctx, "dim"));
     }
 
-    private static int doSetDest(CommandSourceStack source, TardisData data, ResourceKey<Level> dim, BlockPos pos) {
+    private static int doSetDest(CommandSourceStack source, TardisData data,
+                                 ResourceKey<Level> dim, BlockPos pos) {
         TardisManager.setDestination(source.getServer(), data, dim, pos);
-        source.sendSuccess(() -> Text.tr("doctor_m.command.tardis.dest.set", pos.getX(), pos.getY(), pos.getZ(), dim.identifier().toString()), true);
-        return 1;
+        return CommandApi.success(source, true, "doctor_m.command.tardis.dest.set",
+                pos.getX(), pos.getY(), pos.getZ(), dim.identifier().toString());
     }
 
-    private static int doSetDestWithDim(CommandSourceStack source, TardisData data, BlockPos pos, String dimInput) {
+    private static int doSetDestWithDim(CommandSourceStack source, TardisData data,
+                                        BlockPos pos, String dimInput) {
         Identifier dimId = TardisCommandSupport.parseDestDimInput(dimInput);
         if (dimId == null) {
-            source.sendFailure(Component.translatable(
-                    "doctor_m.command.tardis.dest.bad_dim", dimInput));
-            return 0;
+            return CommandApi.fail(source, "doctor_m.command.tardis.dest.bad_dim", dimInput);
         }
         ResourceKey<Level> dimKey = ResourceKey.create(Registries.DIMENSION, dimId);
         ServerLevel targetLevel = source.getServer().getLevel(dimKey);
@@ -113,9 +113,8 @@ public final class TardisFlightCommands {
             targetLevel = TardisDimensions.MANAGER.getOrCreate(source.getServer(), dimKey);
         }
         if (targetLevel == null) {
-            source.sendFailure(Component.translatable(
-                    "doctor_m.command.tardis.dest.dim_not_loaded", dimId.toString()));
-            return 0;
+            return CommandApi.fail(source, "doctor_m.command.tardis.dest.dim_not_loaded",
+                    dimId.toString());
         }
         return doSetDest(source, data, dimKey, pos);
     }

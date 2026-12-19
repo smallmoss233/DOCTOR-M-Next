@@ -12,7 +12,10 @@ import net.minecraft.commands.Commands;
  * {@code /doctor_m} 命令树。
  *
  * <h2>本类只负责"结构"</h2>
- * 这里只声明命令层级与参数，业务实现按领域分散在：
+ * 树用 {@link CommandApi} 的三层词汇表声明：规整形状用组合子一行一条，
+ * 容器节点用 {@code children} 压平成一列（缩进即层级，漏接兄弟命令直接可见），
+ * 异形命令（dest / throttle）用 {@code sub(...)} 流式拼装。
+ * 业务实现按领域分散在：
  * <ul>
  * <li>{@link TardisLifecycleCommands} —— 创建 / 传送 / 删除 / 查询 / 列表</li>
  * <li>{@link TardisInteractionCommands} —— 门开关、外观 / 内饰界面</li>
@@ -22,60 +25,45 @@ import net.minecraft.commands.Commands;
  * </ul>
  *
  * <p>寻址语义集中在 {@link TardisCommandSupport#TARDIS}（{@code CommandApi.CommandTarget}），
- * 树形状由 {@link CommandApi} 组合子提供：dual = 附近/按 id 双寻址，byId = 仅按 id，
- * xyz = 坐标链零件。业务方法签名统一为 {@code (ctx, data)}——目标已解析好。
+ * 业务方法签名统一为 {@code (ctx, data)}——目标已解析好。
  */
 public final class TardisCommand {
 
     private TardisCommand() {}
 
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
-        // 深子树先建局部变量：主链行行闭合，尾部括号深度 ≤3，抄不错
-        LiteralArgumentBuilder<CommandSourceStack> dest = Commands.literal("dest")
-                .then(CommandApi.xyz(
-                        CommandApi.nearbyExecutor(TardisCommandSupport.TARDIS, TardisFlightCommands::setDestNearby),
-                        CommandApi.nearbyExecutor(TardisCommandSupport.TARDIS, TardisFlightCommands::setDestNearbyWithDim),
-                        TardisCommandSupport.DIMENSION_IDS))
-                .then(CommandApi.idNode(TardisCommandSupport.TARDIS)
-                        .then(CommandApi.xyz(
-                                CommandApi.byIdExecutor(TardisCommandSupport.TARDIS, TardisFlightCommands::setDestById),
-                                CommandApi.byIdExecutor(TardisCommandSupport.TARDIS, TardisFlightCommands::setDestByIdWithDim),
-                                TardisCommandSupport.DIMENSION_IDS)));
+        LiteralArgumentBuilder<CommandSourceStack> tardis = CommandApi.children("tardis",
+                // -- 生命周期 --
+                CommandApi.command("create", TardisLifecycleCommands::createTardis),
+                CommandApi.dual("tp", TardisCommandSupport.TARDIS, TardisLifecycleCommands::tp),
+                CommandApi.byId("release", TardisCommandSupport.TARDIS, TardisLifecycleCommands::release),
+                CommandApi.dual("info", TardisCommandSupport.TARDIS, TardisLifecycleCommands::info),
+                CommandApi.command("list", TardisLifecycleCommands::listAll),
+                // -- 交互 --
+                CommandApi.flagPair("door", "open", "close", TardisCommandSupport.TARDIS,
+                        TardisInteractionCommands::setDoor),
+                CommandApi.dual("appearance", TardisCommandSupport.TARDIS, TardisCommandSupport.playerOnly(TardisInteractionCommands::openAppearance)),
+                CommandApi.dual("interior", TardisCommandSupport.TARDIS, TardisCommandSupport.playerOnly(TardisInteractionCommands::openInterior)),
+                // -- 飞行 --
+                // ★ brake 曾在转录时被丢过一次（setParkingBrake 差点成死代码）——
+                //   children 压平后所有兄弟排成一列，这类事故模式被消灭
+                CommandApi.flagPair("brake", "on", "off", TardisCommandSupport.TARDIS,
+                        TardisFlightCommands::setParkingBrake),
+                CommandApi.sub("dest", TardisCommandSupport.TARDIS)
+                        .nearbyXyz(TardisFlightCommands::setDestNearby,
+                                TardisFlightCommands::setDestNearbyWithDim, TardisCommandSupport.DIMENSION_IDS)
+                        .byIdXyz(TardisFlightCommands::setDestById,
+                                TardisFlightCommands::setDestByIdWithDim, TardisCommandSupport.DIMENSION_IDS)
+                        .build(),
+                CommandApi.sub("throttle", TardisCommandSupport.TARDIS)
+                        .argDual(Commands.argument("tier", IntegerArgumentType.integer(0, 4)),
+                                TardisFlightCommands::setThrottleFromCtx)
+                        .build());
 
-        LiteralArgumentBuilder<CommandSourceStack> throttle = Commands.literal("throttle")
-                .then(Commands.argument("tier", IntegerArgumentType.integer(0, 4))
-                        .executes(CommandApi.nearbyExecutor(TardisCommandSupport.TARDIS,
-                                TardisFlightCommands::setThrottleFromCtx))
-                        .then(CommandApi.idArgument(TardisCommandSupport.TARDIS,
-                                TardisFlightCommands::setThrottleFromCtx)));
-
-        LiteralCommandNode<CommandSourceStack> root = dispatcher.register(Commands.literal("doctor_m")
-                .requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
-                .then(Commands.literal("tardis")
-                        .then(Commands.literal("create")
-                                .executes(TardisLifecycleCommands::createTardis))
-                        .then(CommandApi.dual("tp", TardisCommandSupport.TARDIS, TardisLifecycleCommands::tp))
-                        .then(CommandApi.byId("release", TardisCommandSupport.TARDIS, TardisLifecycleCommands::release))
-                        .then(CommandApi.dual("info", TardisCommandSupport.TARDIS, TardisLifecycleCommands::info))
-                        .then(Commands.literal("list")
-                                .executes(TardisLifecycleCommands::listAll))
-                        .then(Commands.literal("door")
-                                .then(CommandApi.dual("open", TardisCommandSupport.TARDIS,
-                                        (ctx, d) -> TardisInteractionCommands.setDoor(ctx.getSource(), d, true)))
-                                .then(CommandApi.dual("close", TardisCommandSupport.TARDIS,
-                                        (ctx, d) -> TardisInteractionCommands.setDoor(ctx.getSource(), d, false))))
-                        .then(CommandApi.dual("appearance", TardisCommandSupport.TARDIS,
-                                TardisInteractionCommands::openAppearance))
-                        .then(CommandApi.dual("interior", TardisCommandSupport.TARDIS,
-                                TardisInteractionCommands::openInterior))
-                        // ★ brake：上一版转录时丢过一次，setParkingBrake 差点成死代码——别再丢
-                        .then(Commands.literal("brake")
-                                .then(CommandApi.dual("on", TardisCommandSupport.TARDIS,
-                                        (ctx, d) -> TardisFlightCommands.setParkingBrake(ctx.getSource(), d, true)))
-                                .then(CommandApi.dual("off", TardisCommandSupport.TARDIS,
-                                        (ctx, d) -> TardisFlightCommands.setParkingBrake(ctx.getSource(), d, false))))
-                        .then(dest)
-                        .then(throttle)));
+        LiteralCommandNode<CommandSourceStack> root = dispatcher.register(
+                Commands.literal("doctor_m")
+                        .requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
+                        .then(tardis));
 
         TardisDebugCommand.register(dispatcher, root);
     }

@@ -8,21 +8,18 @@ import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
+import doctor_m.tardis.stp.StpConfig;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
 import org.joml.Vector4f;
-
 import java.util.Collection;
 
 /**
  * 把当前所有门洞写进主渲染 pass 的深度遮罩。
- *
- * <p>门洞集合是低频变化的，所以整个遮罩合成一个 VBO 缓存；只有
- * {@link PortalViewManager#holeRevision()} 变化（开门 / 关门 / 换维度 /
- * 网格重建）时才重传。旧版每帧都新建并销毁一次 GPU 缓冲。
+ * 门洞集合低频变化，整个遮罩缓存成一个 VBO，仅在 holeRevision 变化时重传。
  */
 public class PortalMaskRenderer {
 
@@ -30,18 +27,19 @@ public class PortalMaskRenderer {
     private static long bufferRevision = Long.MIN_VALUE;
     private static int quadCount;
 
+    // 常量 uniform 参数，避免每帧分配
+    private static final Vector4f QUAD_COLOR = new Vector4f(1, 1, 1, 1);
+    private static final Vector3f ZERO_LIGHT = new Vector3f(0, 0, 0);
+    private static final Matrix4f IDENTITY = new Matrix4f();
+
     public static void renderMask(RenderPass pass, CameraRenderState camera) {
         Collection<PortalDoorHole.DoorHole> holes = PortalViewManager.get().getActiveHoles();
         if (holes.isEmpty()) {
             closeBuffer();
             return;
         }
-
         long revision = PortalViewManager.get().holeRevision();
-        // ★ 修复：额外检查 quadCount != holes.size()。正常情况下 holeRevision
-        // 已覆盖集合变化（PortalViewManager 的 displayedSig 逻辑会 bump），
-        // 但这是安全网——如果未来有新的 holes 过滤路径忘了 bump revision，
-        // 这里强制重建，避免 drawIndexed 数超过 VBO 实际 quad 数（画到越界）。
+        // quadCount 兜底：若未来有过滤路径忘了 bump revision，强制重建防止 drawIndexed 越界
         if (buffer == null || revision != bufferRevision || quadCount != holes.size()) {
             closeBuffer();
             buffer = buildBuffer(holes);
@@ -50,17 +48,11 @@ public class PortalMaskRenderer {
         }
         if (buffer == null) return;
 
-        var pipeline = RenderSystem.getCompiledPipeline(RenderPipelines.WATER_MASK);
-        pass.setPipeline(pipeline);
+        pass.setPipeline(RenderSystem.getCompiledPipeline(RenderPipelines.WATER_MASK));
 
         Matrix4f camMat = new Matrix4f(camera.viewRotationMatrix);
         camMat.translate((float) -camera.pos.x, (float) -camera.pos.y, (float) -camera.pos.z);
-
-        var transform = RenderSystem.getDynamicUniforms().writeTransform(
-                camMat,
-                new Vector4f(1, 1, 1, 1),
-                new Vector3f(0, 0, 0),
-                new Matrix4f());
+        var transform = RenderSystem.getDynamicUniforms().writeTransform(camMat, QUAD_COLOR, ZERO_LIGHT, IDENTITY);
         pass.setUniform("DynamicTransforms", transform);
 
         pass.setVertexBuffer(0, buffer.slice());
@@ -72,22 +64,18 @@ public class PortalMaskRenderer {
     private static GpuBuffer buildBuffer(Collection<PortalDoorHole.DoorHole> holes) {
         ByteBufferBuilder byteBuffer = new ByteBufferBuilder(256);
         try {
-            BufferBuilder builder = new BufferBuilder(
-                    byteBuffer, PrimitiveTopology.QUADS, DefaultVertexFormat.POSITION);
-
+            BufferBuilder builder = new BufferBuilder(byteBuffer, PrimitiveTopology.QUADS, DefaultVertexFormat.POSITION);
             for (PortalDoorHole.DoorHole hole : holes) {
                 putVertex(builder, hole.tl());
                 putVertex(builder, hole.tr());
                 putVertex(builder, hole.br());
                 putVertex(builder, hole.bl());
             }
-
             MeshData meshData = builder.build();
             if (meshData == null) return null;
             try {
                 GpuBuffer buf = RenderSystem.getDevice().createBuffer(
-                        () -> "portal_mask_vbo", 32 | 8 | 2,
-                        meshData.vertexBuffer().remaining());
+                        () -> "portal_mask_vbo", 32 | 8 | 2, meshData.vertexBuffer().remaining());
                 try (var view = buf.map(false, true)) {
                     var src = meshData.vertexBuffer();
                     src.position(0);
@@ -106,7 +94,9 @@ public class PortalMaskRenderer {
         if (buffer != null) {
             try {
                 buffer.close();
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                // 报错点：GPU 资源释放失败不该静默
+                StpConfig.warn("portal mask VBO close failed", e);
             }
             buffer = null;
         }

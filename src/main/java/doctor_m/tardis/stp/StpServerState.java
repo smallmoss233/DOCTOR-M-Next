@@ -48,8 +48,4 @@ public final class StpServerState {
         }
         PLAYER_TO_TARDIS.entrySet().removeIf(e -> e.getValue().isEmpty());
     }
-
-    public static void clearAll() {
-        PLAYER_TO_TARDIS.clear();
-    }
 }

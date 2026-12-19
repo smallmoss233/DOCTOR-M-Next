@@ -16,7 +16,6 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -24,74 +23,62 @@ import java.util.concurrent.ConcurrentHashMap;
  * 对侧世界实体增量流：每个「玩家 × 对侧维度」独立 diff 扫描（10Hz），
  * 双框灰区（增量 24 / 存在 32），gone 带 3 拍滞回。
  *
- * <h2>暖机票据（区块常驻 + 实体 tick）</h2>
- * FORCED（/forceload 同款 = 实体 tick 档）+ 半径下限 max(档位,
- * {@link #MIN_TICK_RADIUS})。FORCED 无超时 → 加票幂等、释放全靠
- * reconcileTickets；档位变更显式收旧票；add/remove 必须同半径。
- * PORTAL 只到 full 档（地形在、不 tick），门里是定格照片，别改回去。
+ * <p>暖机票据：FORCED（/forceload 同款 = 实体 tick 档）+ 半径下限
+ * max(档位, {@link #MIN_TICK_RADIUS})。FORCED 无超时 → 加票幂等、释放全靠
+ * reconcile；档位变更显式收旧票；add/remove 必须同半径。
  *
- * <h2>v2 战斗可见性（26.3 反编译实锤）</h2>
- * <ul>
- * <li>挥击：{@code LivingEntity.swingTime} 在 26.3 已删除，改用公开的
- * {@code getCurrentSwing()} → {@code SwingDescription}——<b>每次重新挥都新建
- * record 实例</b>，实例换人 = 新挥击沿。连点重挥（currentSwing 不经 null
- * 直接 restart，isSwinging() 抓不到）也能抓到。Tracked 里存实例做身份比对。</li>
- * <li>受击/濒死：状态位（hurtTime>0 / health≤0）上升沿发一次事件，落沿靠
- * 每拍状态回写（不回写 = 下一次同类事件测不到沿）。</li>
- * <li>★ 濒死过滤：26.3 的 {@code LivingEntity.isAlive()} 带 health>0 条件
- * ——濒死实体过不了 !isAlive() 过滤，DEAD 沿永远发不出、客户端尸体 0.3s
- * 蒸发（gone 滞回收尸）。过滤必须用 {@code isRemoved()}。</li>
- * <li>事件位只在发生沿的条目上出现（不随状态位持续携带），红闪/挥拳的
- * 时长由客户端影世界 tick 自主递减，与服务端一致。</li>
- * </ul>
- *
- * <h2>自诊断</h2>
- * 启动 banner（r5）= 部署证词；ticket radius floored = 档位缩水实锤；
- * frozen-stream alarm = present>0 但 15s 零位移零事件。
+ * <p>26.3 战斗可见性约定：挥击用 {@code getCurrentSwing()} → SwingDescription
+ * 实例身份比对（每次重新挥都新建 record，实例换人 = 新挥击沿，连点重挥也能抓到）；
+ * 受击/濒死用状态位上升沿发一次事件，落沿靠每拍状态回写；濒死过滤必须用
+ * {@code isRemoved()}——{@code isAlive()} 带 health>0 条件，濒死实体过不了它，
+ * DEAD 沿永远发不出。事件位只在发生沿的条目上出现，红闪/挥拳时长由客户端
+ * 影世界 tick 自主递减。
  */
 public final class StpDeltaStream {
-    private StpDeltaStream() {}
 
-    private static final Logger LOGGER = LoggerFactory.getLogger("doctor_m/STP");
+    private StpDeltaStream() {}
 
     private static final int PUMP_INTERVAL_TICKS = 2;
     private static final double DELTA_RADIUS = 24.0;
     private static final double PRESENCE_RADIUS = 32.0;
     private static final float POS_EPSILON = 0.015625f;
     private static final float ROT_EPSILON = 0.5f;
-
     private static final int MIN_TICK_RADIUS = 4;
+    /** gone 滞回拍数。 */
+    private static final int GONE_GRACE_SCANS = 3;
     private static final int EMPTY_RELEASE_STREAK = 3;
     private static final int IDLE_ALARM_SCANS = 150;
-    private static final int HEARTBEAT_TICKS = 100;
-
     private static final TicketType WARMUP = TicketType.FORCED;
-
-    /** 服务端状态沿检测位：HURT/DEAD。SWING 不在其中——走 SwingDescription 实例比对。 */
+    /** 服务端状态沿检测位：HURT/DEAD。SWING 走 SwingDescription 实例比对。 */
     private static final byte EVENT_BITS = (byte) (StpPackets.StpEntityDeltaS2C.FLAG_HURT
             | StpPackets.StpEntityDeltaS2C.FLAG_DEAD);
+    /** 重复异常告警节流间隔：崩溃/扫描失败持续期间 5s 一条，防报错刷屏。 */
+    private static final long CRASH_WARN_INTERVAL_MS = 5_000L;
 
     private static final Map<UUID, Map<ResourceKey<Level>, Map<UUID, Tracked>>> LAST = new ConcurrentHashMap<>();
     private static final Map<UUID, Map<ResourceKey<Level>, Set<ChunkPos>>> TICKETS = new HashMap<>();
     private static final Map<UUID, Map<ResourceKey<Level>, Integer>> TICKET_RADIUS = new HashMap<>();
     private static final Map<UUID, Set<ResourceKey<Level>>> SCANNED = new HashMap<>();
     private static final Map<UUID, Map<ResourceKey<Level>, Integer>> IDLE = new HashMap<>();
-
     private static int clock;
     private static boolean registered;
     private static int emptyStreak;
+    private static long lastCrashWarnMs;
+
+    /** 快照 + 缺席计数 + 状态位 + 当前挥击实例（身份比对）。 */
+    private record Tracked(float[] snap, int misses, byte stateFlags, LivingEntity.SwingDescription swing) {}
 
     public static void register() {
         if (registered) return;
         registered = true;
-        LOGGER.info("STP delta stream online [r5: FORCED + combat events, minTickRadius={}]", MIN_TICK_RADIUS);
+        StpConfig.info("delta stream online (minTickRadius={})", MIN_TICK_RADIUS);
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             clock++;
             if (clock % PUMP_INTERVAL_TICKS != 0) return;
             try {
                 pump(server);
             } catch (Throwable t) {
-                StpConfig.warn("delta pump crashed: {}", t.toString());
+                warnThrottled("delta pump crashed", t);
             }
         });
     }
@@ -121,36 +108,33 @@ public final class StpDeltaStream {
                 try {
                     scanAndSend(server, player, level, en.getValue());
                 } catch (Throwable t) {
-                    StpConfig.warn("delta scan failed for {}: {}", player.getName().getString(), t.toString());
+                    warnThrottled("delta scan failed", t);
                 }
             }
         }
         reconcileTickets(server);
     }
 
-    private static final int GONE_GRACE_SCANS = 3;
-
-    /** 快照 + 缺席计数 + 状态位 + 当前挥击实例（身份比对，见类头）。 */
-    private record Tracked(float[] snap, int misses, byte stateFlags, LivingEntity.SwingDescription swing) {}
+    /** 崩溃/失败持续期间不刷屏：5s 一条，保留完整栈帧。 */
+    private static void warnThrottled(String what, Throwable t) {
+        long now = System.currentTimeMillis();
+        if (now - lastCrashWarnMs < CRASH_WARN_INTERVAL_MS) return;
+        lastCrashWarnMs = now;
+        StpConfig.warn(what, t);
+    }
 
     private static void scanAndSend(MinecraftServer server, ServerPlayer player, ServerLevel level,
                                     List<StpShadowSync.Opposite> opps) {
         UUID playerId = player.getUUID();
         ResourceKey<Level> dim = level.dimension();
-
         SCANNED.computeIfAbsent(playerId, k -> new HashSet<>()).add(dim);
 
-        // ===== 暖机票据先行（门控之前）=====
+        // 暖机票据先行（门控之前）
         int rawTier = StpChunkPump.tierOf(playerId, dim);
         if (rawTier < 0) rawTier = warmupRadius(dim);
         int ticketRadius = Math.max(rawTier, MIN_TICK_RADIUS);
-        Map<ResourceKey<Level>, Integer> radii =
-                TICKET_RADIUS.computeIfAbsent(playerId, k -> new HashMap<>());
+        Map<ResourceKey<Level>, Integer> radii = TICKET_RADIUS.computeIfAbsent(playerId, k -> new HashMap<>());
         Integer prevRadius = radii.get(dim);
-        if (prevRadius == null && rawTier < MIN_TICK_RADIUS) {
-            LOGGER.info("ticket radius floored for {}: tier={} -> min={}",
-                    dim.identifier(), rawTier, MIN_TICK_RADIUS);
-        }
         if (prevRadius != null && prevRadius != ticketRadius) {
             Set<ChunkPos> old = TICKETS.get(playerId).remove(dim);
             if (old != null) {
@@ -171,7 +155,6 @@ public final class StpDeltaStream {
         Map<UUID, Tracked> last = LAST
                 .computeIfAbsent(playerId, k -> new HashMap<>())
                 .computeIfAbsent(dim, k -> new HashMap<>());
-
         if (last.isEmpty() && StpChunkPump.pending(playerId, dim) > 0) return;
 
         Set<UUID> present = new HashSet<>();
@@ -185,41 +168,40 @@ public final class StpDeltaStream {
                 }
             }
             double bx = center.getX() + 0.5, bz = center.getZ() + 0.5;
-            AABB deltaBox = new AABB(bx - DELTA_RADIUS, level.getMinY(), bz - DELTA_RADIUS, bx + DELTA_RADIUS, level.getMaxY(), bz + DELTA_RADIUS);
-            AABB presenceBox = new AABB(bx - PRESENCE_RADIUS, level.getMinY(), bz - PRESENCE_RADIUS, bx + PRESENCE_RADIUS, level.getMaxY(), bz + PRESENCE_RADIUS);
+            AABB deltaBox = new AABB(bx - DELTA_RADIUS, level.getMinY(), bz - DELTA_RADIUS,
+                    bx + DELTA_RADIUS, level.getMaxY(), bz + DELTA_RADIUS);
+            AABB presenceBox = new AABB(bx - PRESENCE_RADIUS, level.getMinY(), bz - PRESENCE_RADIUS,
+                    bx + PRESENCE_RADIUS, level.getMaxY(), bz + PRESENCE_RADIUS);
             for (Entity e : level.getEntities((Entity) null, presenceBox)) {
-                // ★ 过滤用 isRemoved()，不能用 isAlive()：26.3 的 LivingEntity.isAlive()
-                // 带 health>0 条件——濒死实体会被当缺席 → DEAD 沿发不出 + gone 收尸。
+                // 过滤用 isRemoved()：isAlive() 带 health>0 条件，濒死实体会被当缺席收尸
                 if (e.isSpectator() || e.isRemoved() || e.isPassenger()) continue;
                 present.add(e.getUUID());
                 if (!e.getBoundingBox().intersects(deltaBox)) continue;
                 float[] snap = snapshotOf(e);
                 byte state = stateFlagsOf(e);
-                // 挥击：SwingDescription 每次 start() 都新建实例——实例换人 = 新挥击沿
                 LivingEntity.SwingDescription swing = e instanceof LivingEntity le ? le.getCurrentSwing() : null;
                 Tracked prev = last.get(e.getUUID());
                 byte prevState = prev == null ? 0 : prev.stateFlags();
                 boolean swingEdge = swing != null && (prev == null || prev.swing() != swing);
                 // 发射 = 新实体 / 位移朝向变化 / HURT·DEAD 上升沿 / 挥击沿
-                boolean emit = prev == null
-                        || moved(prev.snap(), snap)
-                        || (state & ~prevState & EVENT_BITS) != 0
-                        || swingEdge;
+                boolean emit = prev == null || moved(prev.snap(), snap)
+                        || (state & ~prevState & EVENT_BITS) != 0 || swingEdge;
                 if (emit) {
-                    // 事件位只在发生沿上带——红闪/挥拳时长由客户端 tick 递减，不重触发
+                    // 事件位只在发生沿上带，红闪/挥拳时长由客户端 tick 递减
                     byte flags = (byte) (state & StpPackets.StpEntityDeltaS2C.FLAG_SPRINT);
-                    if ((state & ~prevState & StpPackets.StpEntityDeltaS2C.FLAG_HURT) != 0) flags |= StpPackets.StpEntityDeltaS2C.FLAG_HURT;
-                    if ((state & ~prevState & StpPackets.StpEntityDeltaS2C.FLAG_DEAD) != 0) flags |= StpPackets.StpEntityDeltaS2C.FLAG_DEAD;
+                    if ((state & ~prevState & StpPackets.StpEntityDeltaS2C.FLAG_HURT) != 0)
+                        flags |= StpPackets.StpEntityDeltaS2C.FLAG_HURT;
+                    if ((state & ~prevState & StpPackets.StpEntityDeltaS2C.FLAG_DEAD) != 0)
+                        flags |= StpPackets.StpEntityDeltaS2C.FLAG_DEAD;
                     if (swingEdge) flags |= StpPackets.StpEntityDeltaS2C.FLAG_SWING;
                     last.put(e.getUUID(), new Tracked(snap, 0, state, swing));
                     entries.add(toEntry(e, snap, flags));
                 } else if (prev.misses() != 0 || prevState != state || prev.swing() != swing) {
-                    // 状态位/挥击实例回写：落沿不记 = 下一次同类事件测不到上升沿
+                    // 状态位回写：落沿不记 = 下一次同类事件测不到上升沿
                     last.put(e.getUUID(), new Tracked(prev.snap(), 0, state, swing));
                 }
             }
         }
-
         List<UUID> gone = new ArrayList<>();
         for (Iterator<Map.Entry<UUID, Tracked>> it = last.entrySet().iterator(); it.hasNext(); ) {
             Map.Entry<UUID, Tracked> en = it.next();
@@ -232,28 +214,19 @@ public final class StpDeltaStream {
                 en.setValue(new Tracked(en.getValue().snap(), n, en.getValue().stateFlags(), en.getValue().swing()));
             }
         }
-        StpConfig.debug("delta scan {}: present={} entries={} gone={}",
-                dim.identifier(), present.size(), entries.size(), gone.size());
         if (!entries.isEmpty() || !gone.isEmpty()) {
-            ServerPlayNetworking.send(player, new StpPackets.StpEntityDeltaS2C(
-                    dim.identifier(), entries, gone));
+            ServerPlayNetworking.send(player, new StpPackets.StpEntityDeltaS2C(dim.identifier(), entries, gone));
         }
-
         Map<ResourceKey<Level>, Integer> idleMap = IDLE.computeIfAbsent(playerId, k -> new HashMap<>());
-        if (clock % HEARTBEAT_TICKS == 0) {
-            StpConfig.debug("stream heartbeat {}: present={} moved={} gone={} tickets={} radius={} tier={}",
-                    dim.identifier(), present.size(), entries.size(), gone.size(),
-                    tickets.size(), ticketRadius, rawTier);
-        }
         if (!entries.isEmpty() || !gone.isEmpty() || present.isEmpty()) {
             idleMap.remove(dim);
         } else {
             int idle = idleMap.merge(dim, 1, Integer::sum);
             if (idle == IDLE_ALARM_SCANS) {
-                LOGGER.info("frozen-stream alarm: {} — {} present, none moved for {}s; "
+                // 报错点：present>0 但 15s 零位移零事件，流冻结的实证
+                StpConfig.warn("frozen-stream alarm: {} — {} present, none moved for {}s; "
                                 + "ticketRadius={} (tier={}) tickets={}",
-                        dim.identifier(), present.size(),
-                        IDLE_ALARM_SCANS * PUMP_INTERVAL_TICKS / 20,
+                        dim.identifier(), present.size(), IDLE_ALARM_SCANS * PUMP_INTERVAL_TICKS / 20,
                         ticketRadius, rawTier, tickets.size());
             }
         }
@@ -294,9 +267,7 @@ public final class StpDeltaStream {
     private static void releaseTickets(MinecraftServer server, UUID playerId, ResourceKey<Level> dim, Set<ChunkPos> positions) {
         Map<ResourceKey<Level>, Integer> radii = TICKET_RADIUS.get(playerId);
         int radius = radii == null ? warmupRadius(dim) : radii.getOrDefault(dim, warmupRadius(dim));
-        for (ChunkPos pos : positions) {
-            releaseTicket(server, dim, pos, radius);
-        }
+        for (ChunkPos pos : positions) releaseTicket(server, dim, pos, radius);
         if (radii != null) {
             radii.remove(dim);
             if (radii.isEmpty()) TICKET_RADIUS.remove(playerId);
@@ -307,7 +278,7 @@ public final class StpDeltaStream {
         try {
             level.getChunkSource().removeTicketWithRadius(WARMUP, pos, radius);
         } catch (Throwable t) {
-            StpConfig.warn("releasing warmup ticket failed: {}", t.toString());
+            StpConfig.warn("releasing warmup ticket failed", t);
         }
     }
 
@@ -323,10 +294,7 @@ public final class StpDeltaStream {
 
     private static float[] snapshotOf(Entity e) {
         float head = e instanceof LivingEntity le ? le.getYHeadRot() : e.getYRot();
-        return new float[]{
-                (float) e.getX(), (float) e.getY(), (float) e.getZ(),
-                e.getYRot(), head, e.getXRot()
-        };
+        return new float[]{(float) e.getX(), (float) e.getY(), (float) e.getZ(), e.getYRot(), head, e.getXRot()};
     }
 
     private static boolean moved(float[] prev, float[] cur) {

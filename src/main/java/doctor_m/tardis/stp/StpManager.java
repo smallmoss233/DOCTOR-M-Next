@@ -41,17 +41,17 @@ import java.util.concurrent.ConcurrentHashMap;
  * 维度，多门并存时 trigger 逐台调用；编码缓存键含维度，同一维度的编码结果
  * 多玩家共享。
  *
- * <p>排队半径分档：两个 request 入口在触发时刻只入队<b>远档</b>
+ * <p>排队半径分档：两个 request 入口在触发时刻只入队远档
  * （{@code tierRadius(PRELOAD_DISTANCE, 满档)}），玩家走近后的扩圈由
- * {@link StpTrigger} 按真实距离驱动。prepare 包里声明的半径仍是满档——
- * 声明（客户端理解为「本会话最终铺到的范围」）与实际到达（档位控制）解耦，
- * 见 {@link #sendPrepare}。
+ * {@link StpTrigger} 按真实距离驱动。prepare 包里声明的半径仍是满档——声明
+ * （客户端理解为「本会话最终铺到的范围」）与实际到达（档位控制）解耦，见
+ * {@link #sendPrepare}。
  */
 public final class StpManager {
     private static final Logger LOGGER = LoggerFactory.getLogger("doctor_m/STP");
     private StpManager() {}
 
-    // ============ 区块编码缓存 ============
+    // 区块编码缓存
     // 编码一个区块（方块序列化 + 光照包构造）是 STP 最贵的操作。按 (维度, 坐标)
     // 缓存：多玩家共享一份编码；≤TTL 的陈旧对预载快照可接受。
     private record ChunkCacheKey(ResourceKey<Level> dim, ChunkPos pos) {}
@@ -68,14 +68,14 @@ public final class StpManager {
      * 触顶 clear() 引发的重编码面进一步缩小——1024 只会更宽裕。 */
     private static final int CHUNK_CACHE_MAX = 1024;
 
-    // ============ 实体快照 ============
+    // 实体快照
     /** 实体快照收集半径（格）。与门户烘焙半径 16 对齐；y 全高度收集
      * （调用点只有 x/z，实体 NBT 小，不值得分层裁剪）。
      * 注意：16 格 ⊂ 远档 2 区块（32×32），实体快照永远落在最低档范围内，
      * 不需要随档位门控。 */
     private static final double ENTITY_SNAPSHOT_RADIUS = 16;
 
-    // ============ 进 TARDIS ============
+    // 进 TARDIS
     /**
      * 玩家在外门附近时调用：登记影世界跟踪 + 发 prepare + 排内饰区块 + 请求实体快照。
      *
@@ -86,7 +86,7 @@ public final class StpManager {
      * TARDIS_PRELOAD_RADIUS 日后调大时无需改这里。
      */
     public static void requestPreload(MinecraftServer server, ServerPlayer player, TardisData data) {
-        // ★ 防复活守卫：陈旧 TardisData（已注销 TARDIS）直接拒绝——
+        // 防复活守卫：陈旧 TardisData（已注销 TARDIS）直接拒绝——
         // 下面那行 MANAGER.getOrCreate 绕过 TardisManager 注册表，是独立的复活入口
         if (TardisManager.get(server, data.id()) == null) return;
         UUID playerId = player.getUUID();
@@ -122,9 +122,7 @@ public final class StpManager {
         sendPrepare(server, player, sessionId, targetDim, true, 0);
     }
 
-    // =========================================================
     // 实体快照泵：END_SERVER_TICK
-    // =========================================================
     /** 快照时钟：每 server tick +1，dueTick 的基准。 */
     private static int snapshotClock = 0;
 
@@ -150,7 +148,7 @@ public final class StpManager {
                 it.remove();
                 continue;
             }
-            // ---------- 阶段一：暖机（预算闸只管这里）----------
+            // 阶段一：暖机（预算闸只管这里）
             if (p.dueTick < 0) {
                 if (warmupBudget <= 0) continue;
                 int n = Math.min(warmupBudget, PendingSnapshot.WARMUP_PER_TICK);
@@ -165,7 +163,7 @@ public final class StpManager {
                 }
                 continue;
             }
-            // ---------- 阶段二：到期收集 ----------
+            // 阶段二：到期收集
             if (p.dueTick > snapshotClock) continue;
             it.remove();
             try {
@@ -176,11 +174,11 @@ public final class StpManager {
         }
     }
 
-    // ============ 出 TARDIS ============
+    // 出 TARDIS
     /**
      * 玩家在 TARDIS 里靠近内门时调用：预载主世界落点周围区块 + 实体快照。
      *
-     * <p>触发时刻只铺<b>远档</b>（25 块，约 0.3 秒铺完）——站着不动的玩家
+     * <p>触发时刻只铺远档（25 块，约 0.3 秒铺完）——站着不动的玩家
      * 不再常驻满档；玩家走近内门时 {@link StpTrigger} 按真实距离逐级
      * {@link StpChunkPump#expandTo} 到满档。prepare 声明的半径仍是满档
      * （声明与实际到达解耦，见 {@link #sendPrepare}）。
@@ -205,7 +203,7 @@ public final class StpManager {
         sendPrepare(server, player, player.getUUID(), worldDim, true, 0);
     }
 
-    // ============ 通用发送 ============
+    // 通用发送
     /**
      * 四个入口共用的 prepare 发送点（StpShadowSync 影世界周期重推共用）。
      * dayTime 取目标维度的 tick 快照；rainStrength 取 getRainLevel(1.0F) 原值
@@ -217,7 +215,7 @@ public final class StpManager {
      * 与本参数无关——分档扩圈因此不需要动这个包的字段。
      */
     static void sendPrepare(MinecraftServer server, ServerPlayer player, UUID sessionId, ResourceKey<Level> targetDim, boolean enterNow, int preloadRadiusChunks) {
-        // ★ 防复活守卫：TARDIS 维度的 prepare 必须先过注册表。
+        // 防复活守卫：TARDIS 维度的 prepare 必须先过注册表。
         // 影子同步拿着门 BE 的陈旧 counterpart 周期重推 prepare，delete() 不拆门时
         // 下面的 getOrCreate 会把刚删掉的维度原样建回来（同 UUID 复活 bug 的正主）。
         // 放在 getLevel 之前：内存里已存在的幽灵维度（loadAll 带回来的）一并拦住。
@@ -310,7 +308,7 @@ public final class StpManager {
                 level.dimension().identifier(), pos.x(), pos.z(), data));
     }
 
-    // ============ 延迟实体快照（反竞态 + 预热游标） ============
+    // 延迟实体快照（反竞态 + 预热游标）
     /**
      * 待发送的延迟快照。自维护队列、到期点选在 END_SERVER_TICK：它晚于当 tick
      * 的 level.tick，实体管理器的装载队列必然已推进完毕。

@@ -13,7 +13,13 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-/** 门户在主渲染通道上的两个绘制点：遮罩（挖洞）与最终贴图。 */
+/**
+ * 门户在主渲染通道上的两个绘制点：遮罩（挖洞）与最终贴图。
+ *
+ * <p>离屏驱动点<b>不在这里</b>：vanilla 的投影/fog/默认 uniform setup 完成后再跑离屏，
+ * 会污染主渲染要绑定的槽位；驱动点保留在 GameRenderer.render HEAD（见 GameRendererMixin），
+ * 快照滞后由 PortalViewManager 的一帧自适应预测消去。
+ */
 @Mixin(LevelRenderer.class)
 public class LevelRendererMixin {
 

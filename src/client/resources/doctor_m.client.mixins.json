@@ -13,11 +13,14 @@
       "accessor.LevelRendererAccessor",
       "accessor.ParticleEngineAccessor",
       "accessor.ParticleAccessor",
+      "accessor.FeatureRenderDispatcherAccessor",
       "portal.ClientLevelMixin",
       "portal.CampfireSmokeParticleMixin",
       "portal.ParticleEngineMixin",
       "portal.FrustumMixin",
-      "accessor.MinecraftAccessor"
+      "accessor.MinecraftAccessor",
+      "rwf.LivingEntityRendererMixin",
+      "rwf.EntityRenderStateMixin"
     ],
 	"injectors": {
 		"defaultRequire": 1

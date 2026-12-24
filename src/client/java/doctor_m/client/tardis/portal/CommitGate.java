@@ -30,7 +30,6 @@ public final class CommitGate {
     // 采样间隔（ms）
     private static final long SAMPLE_INTERVAL_MS = 250;
 
-    // 全限定名：避免和 java.lang.management.OperatingSystemMXBean 撞名
     private static final com.sun.management.OperatingSystemMXBean OS =
             (com.sun.management.OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
     private static final boolean IS_WINDOWS =

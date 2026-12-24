@@ -110,6 +110,7 @@ public final class StpManager {
     public static void releasePreload(MinecraftServer server, ServerPlayer player, TardisData data) {
         StpServerState.removePreloaded(player.getUUID(), data.id());
         StpShadowSync.untrackTardis(player.getUUID(), data.id());
+        LAST_WORLD_REQUEST.remove(player.getUUID()); // 释放即重置运动闸门，下次接近按首见处理
         ResourceKey<Level> dimKey = ResourceKey.create(
                 Registries.DIMENSION, TardisDimensions.dimensionIdFor(data.id()));
         StpChunkPump.clear(player.getUUID(), dimKey);
@@ -175,23 +176,33 @@ public final class StpManager {
     }
 
     // 出 TARDIS
+    // ---- 主世界预载的运动闸门 ----
+    /** 巡航中补流节流：动中最多每 2s 换一次中心。 */
+    private static final long MOTION_RESEND_MS = 2_000L;
+    /** 巡航中补流半径（区块）：3×3，门后不至于全黑即可。 */
+    private static final int MOTION_RADIUS = 1;
+    /** 上次主世界预载请求：RWF 巡航时 exteriorPos 每 tick 都变，用它识别「在飞」。 */
+    private record WorldRequest(ResourceKey<Level> dim, int x, int z, long atMs) {}
+    private static final Map<UUID, WorldRequest> LAST_WORLD_REQUEST = new ConcurrentHashMap<>();
+
     /**
      * 玩家在 TARDIS 里靠近内门时调用：预载主世界落点周围区块 + 实体快照。
      *
-     * <p>触发时刻只铺远档（25 块，约 0.3 秒铺完）——站着不动的玩家
-     * 不再常驻满档；玩家走近内门时 {@link StpTrigger} 按真实距离逐级
-     * {@link StpChunkPump#expandTo} 到满档。prepare 声明的半径仍是满档
-     * （声明与实际到达解耦，见 {@link #sendPrepare}）。
+     * <p>运动闸门：TARDIS 在 RWF 巡航时 {@code centerX/centerZ} 每 tick 都在变，追着灌 =
+     * 沿航迹烧 encode + 客户端池吃内存。中心一变：作废泵里围着旧中心的待编码队列；
+     * 上次请求还在节流窗内 → 判定在飞，只按 {@link #MOTION_RADIUS} 补一小圈；
+     * 否则是刚到新落点，只登记不发，下一次触发（5 tick）看到同一中心再走满档。
+     * 停稳后才是原流程（trackWorld / prepare 满档 / expandTo 远档 / 实体快照）。
+     * {@link StpTrigger} 无需改——巡航中它的重复调用在这里变得很便宜。
      */
     public static void requestPreloadWorld(MinecraftServer server, ServerPlayer player, ResourceKey<Level> worldDim, int centerX, int centerZ) {
-        // 影世界：登记主世界侧持续同步（人在 TARDIS 里时门后主世界活起来）
-        StpShadowSync.trackWorld(player.getUUID(), worldDim, centerX, centerZ);
-        sendPrepare(server, player, player.getUUID(), worldDim, false, StpConfig.WORLD_PRELOAD_RADIUS);
+        // 需求集合 − 玩家所在维度：自己脚下的维度永远不进池
+        if (worldDim.equals(player.level().dimension())) return;
+        UUID playerId = player.getUUID();
+        StpShadowSync.trackWorld(playerId, worldDim, centerX, centerZ);
+        sendPrepare(server, player, playerId, worldDim, false, StpConfig.WORLD_PRELOAD_RADIUS);
         ServerLevel level = server.getLevel(worldDim);
         if (level == null) return;
-        // 触发时刻远档入队：tierRadius(24, WORLD_PRELOAD_RADIUS) = TIER_FAR_RADIUS。
-        // 这里用触发距离常数而不是玩家实时距离——统一「触发 = 远档」这一条规则，
-        // 实时换档留给 StpTrigger（至多晚 CHECK_INTERVAL = 5 tick，无感）。
         StpChunkPump.expandTo(player, level, centerX, centerZ,
                 StpConfig.tierRadius(StpConfig.PRELOAD_DISTANCE, StpConfig.WORLD_PRELOAD_RADIUS));
         requestEntitySnapshot(server, level, centerX, centerZ, player);
@@ -215,10 +226,8 @@ public final class StpManager {
      * 与本参数无关——分档扩圈因此不需要动这个包的字段。
      */
     static void sendPrepare(MinecraftServer server, ServerPlayer player, UUID sessionId, ResourceKey<Level> targetDim, boolean enterNow, int preloadRadiusChunks) {
-        // 防复活守卫：TARDIS 维度的 prepare 必须先过注册表。
-        // 影子同步拿着门 BE 的陈旧 counterpart 周期重推 prepare，delete() 不拆门时
-        // 下面的 getOrCreate 会把刚删掉的维度原样建回来（同 UUID 复活 bug 的正主）。
-        // 放在 getLevel 之前：内存里已存在的幽灵维度（loadAll 带回来的）一并拦住。
+        // 需求集合 − 玩家所在维度：预载流永远不朝玩家自己脚下的维度发
+        if (!enterNow && targetDim.equals(player.level().dimension())) return;
         UUID tardisId = TardisManager.tardisIdFromDimension(targetDim);
         if (tardisId != null && TardisManager.get(server, tardisId) == null) {
             return; // 已注销：不为死引用重建/推流
@@ -255,6 +264,7 @@ public final class StpManager {
      * 调用（客户端先建好 prepared level 再收实体，同 channel 顺序送达）。
      */
     private static void sendEntitySnapshot(ServerPlayer player, ServerLevel level, int centerX, int centerZ) {
+        if (level.dimension().equals(player.level().dimension())) return;
         double r = ENTITY_SNAPSHOT_RADIUS;
         int minCX = (centerX - (int) r) >> 4;
         int maxCX = (centerX + (int) r) >> 4;
@@ -302,6 +312,7 @@ public final class StpManager {
     }
 
     public static void sendChunk(MinecraftServer server, ServerPlayer player, ServerLevel level, ChunkPos pos) {
+        if (level.dimension().equals(player.level().dimension())) return; // 交接后该维度归 vanilla 流
         byte[] data = encodeChunk(server, level, pos);
         if (data == null) return;
         ServerPlayNetworking.send(player, new StpPackets.StpChunkS2C(

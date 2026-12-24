@@ -55,6 +55,11 @@ public final class TardisCommand {
                         .byIdXyz(TardisFlightCommands::setDestById,
                                 TardisFlightCommands::setDestByIdWithDim, TardisCommandSupport.DIMENSION_IDS)
                         .build(),
+                // -- RWF（真实世界飞行）--
+                CommandApi.dual("rwf", TardisCommandSupport.TARDIS, TardisRwfCommands::start),
+                CommandApi.command("rwfstop", TardisRwfCommands::stop),
+                CommandApi.byId("rwfland", TardisCommandSupport.TARDIS, TardisRwfCommands::forceLand),
+
                 CommandApi.sub("throttle", TardisCommandSupport.TARDIS)
                         .argDual(Commands.argument("tier", IntegerArgumentType.integer(0, 4)),
                                 TardisFlightCommands::setThrottleFromCtx)

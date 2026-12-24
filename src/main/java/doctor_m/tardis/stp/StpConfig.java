@@ -99,6 +99,12 @@ public final class StpConfig {
      */
     public static final int FULL_FLOOD_EVERY = 5;
 
+    /** 池内单维度保留窗口（切比雪夫半径，区块数）。默认 8 → 最多 17² = 289 块/维度。 */
+    public static int POOL_WINDOW_CHUNKS = 8;
+    /** 每 tick 最多释放多少出窗区块（防帧尖峰）。 */
+    public static int POOL_EVICT_PER_TICK = 64;
+
+
     // ---- 调试 ----
 
     /** 排查「传送有缝」时开。 */

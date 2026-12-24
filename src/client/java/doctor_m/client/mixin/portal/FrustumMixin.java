@@ -27,6 +27,12 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  * 错误 camX 算相对坐标——近处区块相对位置变化最大，被错误剔除（用户实测
  * 「越远越近被剔除」）。{@link PortalPassContext#isActive()} 时直接 no-op。
  *
+ * <h2>日志策略</h2>
+ * 迭代上限触发 = portal 斜投影下的常态降级（回滚坐标后正常继续渲染），
+ * <b>静默处理，不打印</b>。仅守卫 0-3 命中（输入状态已损坏：cubeSize 非正 /
+ * 相机坐标 NaN·Inf·越界 / viewVector 零·NaN）时才打印，且按时间限流
+ * （60 秒最多一条），因为那是真正异常的前兆信号。
+ *
  * <p><b>维护契约</b>：若未来升级 26.x 修改 offsetToFullyIncludeCameraCube
  * 语义（偏移方向、cubeSize 用法、返回值约定），本 mixin 必须同步——它完全
  * 接管方法体，不再转发 vanilla 实现。
@@ -37,14 +43,27 @@ public class FrustumMixin {
     private static final double WORLD_BOUND = 3.1e7;
     private static final double Y_BOUND = 1.0e4;
     private static final int MAX_OFFSET_ITERATIONS = 1024;
-    /** 仅用于错误日志限流（每 256 次活锁打 1 条） */
-    private static int doctor_m$livelockEvents = 0;
+    /** 守卫命中日志的时间限流间隔（60 秒） */
+    private static final long WARN_INTERVAL_NANOS = 60_000_000_000L;
+    private static long doctor_m$lastWarnNanos = 0L;
 
     @Shadow private FrustumIntersection intersection;
     @Shadow private Vector4f viewVector;
     @Shadow private double camX;
     @Shadow private double camY;
     @Shadow private double camZ;
+
+    /** 守卫命中时才调用：输入已损坏，属异常信号；按 60 秒限流输出 */
+    private static void doctor_m$warn(String reason, double cx, double cy, double cz, Vector4f vv) {
+        long now = System.nanoTime();
+        if (now - doctor_m$lastWarnNanos < WARN_INTERVAL_NANOS) {
+            return;
+        }
+        doctor_m$lastWarnNanos = now;
+        System.err.println("[doctor_m/Frustum] " + reason
+                + " cam=(" + cx + "," + cy + "," + cz + ")"
+                + " viewVector=" + (vv == null ? "null" : "(" + vv.x + "," + vv.y + "," + vv.z + ")"));
+    }
 
     @Inject(
             method = "offsetToFullyIncludeCameraCube(I)Lnet/minecraft/client/renderer/culling/Frustum;",
@@ -60,12 +79,14 @@ public class FrustumMixin {
         }
         // ---- 守卫 0：cubeSize 必须为正 ----
         if (cubeSize <= 0) {
+            doctor_m$warn("invalid cubeSize=" + cubeSize, camX, camY, camZ, viewVector);
             cir.setReturnValue(self);
             return;
         }
         // ---- 守卫 1+2：相机坐标有限且在世界边界内 ----
         if (!Double.isFinite(camX) || !Double.isFinite(camY) || !Double.isFinite(camZ)
                 || Math.abs(camX) > WORLD_BOUND || Math.abs(camY) > Y_BOUND || Math.abs(camZ) > WORLD_BOUND) {
+            doctor_m$warn("bad camera coords", camX, camY, camZ, viewVector);
             cir.setReturnValue(self);
             return;
         }
@@ -73,6 +94,7 @@ public class FrustumMixin {
         if (viewVector == null
                 || !Float.isFinite(viewVector.x) || !Float.isFinite(viewVector.y) || !Float.isFinite(viewVector.z)
                 || (viewVector.x == 0f && viewVector.y == 0f && viewVector.z == 0f)) {
+            doctor_m$warn("bad viewVector", camX, camY, camZ, viewVector);
             cir.setReturnValue(self);
             return;
         }
@@ -111,12 +133,6 @@ public class FrustumMixin {
             camX = originalCamX;
             camY = originalCamY;
             camZ = originalCamZ;
-            // 报错点：限流输出（每 256 次活锁 1 条），只带定位所需的最小诊断信息
-            if ((++doctor_m$livelockEvents & 0xFF) == 1) {
-                System.err.println("[doctor_m/Frustum] livelock guard tripped, cam=("
-                        + originalCamX + "," + originalCamY + "," + originalCamZ
-                        + ") viewVector=(" + viewVector.x + "," + viewVector.y + "," + viewVector.z + ")");
-            }
         }
 
         cir.setReturnValue(self);

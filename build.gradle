@@ -14,6 +14,7 @@ fabricApi {
 }
 
 repositories {
+    maven { url = "https://smallmoss233.github.io/maven" }
 }
 
 loom {
@@ -28,11 +29,12 @@ loom {
 }
 
 dependencies {
-	// To change the versions see the gradle.properties file
 	minecraft "com.mojang:minecraft:${project.minecraft_version}"
 	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
 
 	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+    //MossLib
+    implementation "io.github.smallmoss233:mosslib:${project.mosslib_version}"
 }
 
 processResources {

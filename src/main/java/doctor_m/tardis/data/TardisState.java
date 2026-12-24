@@ -45,7 +45,9 @@ public enum TardisState implements StringRepresentable {
     /** 坠机坠落：重力加速下坠，撞地砸坑。飞行相位——门锁、遥控器 busy。 */
     CRASHING("crashing"),
     /** 坠毁维修：撞地后维修 1 游戏日（24000t）。控制台冒烟冒火花，一切起飞被拒；门可开（人能出去）。 */
-    CRASHED("crashed");
+    CRASHED("crashed"),
+    /** RWF（真实世界飞行）：实体化飞行中。属于飞行相位（门锁/传送同款约束）*/
+    RWF("rwf");
 
     /**
      * 名字 → 状态：未知名字（含旧档 {@code "landed"}）一律回落 {@link #STANDBY}，

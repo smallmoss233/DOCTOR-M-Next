@@ -10,17 +10,21 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.level.entity.EntityTypeTest;
+import net.minecraft.world.phys.Vec3;
+import org.jetbrains.annotations.Nullable;
 
 /**
  * 飞行过程中对**世界**产生的可见副作用：外壳门的淡出 / 移除 / 放置，以及音效。
@@ -35,14 +39,13 @@ import net.minecraft.world.level.entity.EntityTypeTest;
  * 否则一次拆壳会让周围的方块产生连锁更新，既卡顿又会误触发其他逻辑。
  */
 public final class TardisFlightEffects {
-
     private TardisFlightEffects() {}
 
     /** 静默替换方块：只同步给客户端，不触发邻块更新。 */
     private static final int SILENT_FLAGS = Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE;
 
     // =========================================================
-    //                      外壳门
+    // 外壳门
     // =========================================================
 
     /** 起飞中：让外壳开始淡出。方块本身还在，只是透明度下降。 */
@@ -58,7 +61,6 @@ public final class TardisFlightEffects {
     public static void removeExterior(MinecraftServer server, TardisData data) {
         ServerLevel level = server.getLevel(data.exteriorDim());
         if (level == null) return;
-
         BlockPos lower = data.exteriorPos();
         if (level.getBlockState(lower).getBlock() instanceof AbstractTardisDoorBlock) {
             level.setBlock(lower, Blocks.AIR.defaultBlockState(), SILENT_FLAGS);
@@ -117,8 +119,12 @@ public final class TardisFlightEffects {
         }
     }
 
+    // =========================================================
+    // 音效
+    // =========================================================
+
     /**
-     * 只在内饰播放音效 —— 外部完全听不到（如飞行循环声：外壳已收起，
+     * 只在内饰播放音效 —— 外部完全听不到（如虚拟飞行的循环声：外壳已收起，
      * 声音不该凭空出现在落点上空）。
      */
     public static void playInteriorSound(MinecraftServer server, TardisData data,
@@ -139,7 +145,6 @@ public final class TardisFlightEffects {
     public static void playSound(MinecraftServer server, TardisData data,
                                  SoundEvent sound, float volume, float pitch) {
         playInteriorSound(server, data, sound, volume, pitch);
-
         if (data.exteriorDim() != null && data.exteriorPos() != null) {
             ServerLevel exterior = server.getLevel(data.exteriorDim());
             if (exterior != null) {
@@ -148,5 +153,20 @@ public final class TardisFlightEffects {
                         sound, SoundSource.BLOCKS, volume, pitch);
             }
         }
+    }
+
+    /**
+     * RWF 循环声：内饰 + 实体当前实际位置（外壳真的在飞，外声必须跟实体走，
+     * data.exteriorPos 在 RWF 期间还指着旧起飞点，不能用）。
+     *
+     * <p>外声位置固定、听不到几秒就出衰减圈，所以骑手 {@code except} 要排除——
+     * 他听的是客户端跟实体走的 tickable 实例（RwfLoopSound）；外声留给旁观者。
+     */
+    public static void playRwfLoop(MinecraftServer server, TardisData data, ResourceKey<Level> exteriorDim, Vec3 pos,
+                                   SoundEvent sound, float volume, float pitch, @Nullable ServerPlayer except) {
+        playInteriorSound(server, data, sound, volume, pitch);
+        ServerLevel level = server.getLevel(exteriorDim);
+        if (level == null) return;
+        level.playSound(except, pos.x, pos.y + 1.0, pos.z, sound, SoundSource.BLOCKS, volume, pitch);
     }
 }

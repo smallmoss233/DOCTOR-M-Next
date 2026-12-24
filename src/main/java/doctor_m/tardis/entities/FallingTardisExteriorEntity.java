@@ -36,17 +36,23 @@ import net.minecraft.world.level.storage.TagValueInput;
 import net.minecraft.world.level.storage.ValueInput;
 import net.minecraft.world.level.storage.ValueOutput;
 import net.minecraft.world.phys.Vec3;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.UUID;
 
-public class FallingTardisExteriorEntity extends Entity {
+public class FallingTardisExteriorEntity extends Entity implements TardisExteriorCarrier {
+
+    @Override
+    public CompoundTag doctor_m$payload() {
+        return this.getEntityData().get(DATA_PAYLOAD);
+    }
 
     /** 客户端渲染 payload：状态 + BE NBT + UUID（客户端拿不到服务器 SavedData，全靠这包）。
      *  序列化器本体和注册都在 DMEntityTypes——注册时机归 mod init 管，Fabric 强制 */
     public static final EntityDataAccessor<CompoundTag> DATA_PAYLOAD =
             SynchedEntityData.defineId(FallingTardisExteriorEntity.class, DMEntityTypes.TARDIS_PAYLOAD_SERIALIZER);
 
-    // ★ 再入/呼啸/冲击 档位（先照抄 AIT 手感，测出来不对再调）
+    // ★ 再入/呼啸/冲击 档位
     private static final double FLAME_HEIGHT = 120.0;   // 坠落超过 → 再入火焰
     private static final double WHISTLE_HEIGHT = 60.0;  // 坠落超过 → 高速呼啸
     private static final double HEAVY_IMPACT = 90.0;     // 重冲击：爆炸粒子云
@@ -61,8 +67,8 @@ public class FallingTardisExteriorEntity extends Entity {
     private int frozenTicks;
 
     // ★ 新增状态
-    private double startY = Double.NaN;      // 起坠高度：火焰/呼啸/冲击全按它算。老 AIT 不存档 → 重启后档位全错，这里进 NBT
-    private int extinguishTicks;             // >0 = 落地熄灭阶段（隐形冒烟中），替代 AIT 的 Scheduler 延迟任务
+    private double startY = Double.NaN;      // 起坠高度：火焰/呼啸/冲击全按它算。
+    private int extinguishTicks;             // >0 = 落地熄灭阶段（隐形冒烟中）
     private ChunkPos forcedChunk;            // 强加载的区块（瞬态，不进 NBT——重载后 tick 里会重新强载）
 
     public FallingTardisExteriorEntity(EntityType<? extends FallingTardisExteriorEntity> type, Level level) {
@@ -99,7 +105,7 @@ public class FallingTardisExteriorEntity extends Entity {
         FallingTardisExteriorEntity e = new FallingTardisExteriorEntity(DMEntityTypes.FALLING_TARDIS, level);
         e.setup(lowerState, upperState, lowerBe, upperBe, data != null ? data.id() : null);
         e.setPos(lowerPos.getX() + 0.5, lowerPos.getY(), lowerPos.getZ() + 0.5);
-        e.startY = lowerPos.getY();   // ★ 起坠高度在出生点钉死（比 AIT 首 tick 记录准）
+        e.startY = lowerPos.getY();   // ★ 起坠高度在出生点钉死
         e.forceChunkAt(level, ChunkPos.containing(lowerPos));   // ★ 功能1：起坠区块强载
         level.addFreshEntity(e);
     }
@@ -195,6 +201,26 @@ public class FallingTardisExteriorEntity extends Entity {
             server.playSound(null, this.blockPosition(),
                     SoundEvents.ELYTRA_FLYING, SoundSource.NEUTRAL, 1.0f, 1.0f);
         }
+    }
+
+    /**
+     * RWF 交棒：不从方块抓数据（方块早清了），直接收 payload 那套 + 初速度 + 起飞高度。
+     * startY 传起飞时的原始高度——火焰/呼啸/冲击档位按全程坠落算。
+     */
+    public static @Nullable FallingTardisExteriorEntity spawnFromRwf(ServerLevel level, double x, double y, double z,
+                                                                     Vec3 motion, float startY, CompoundTag payload) {
+        BlockState lower = payload.read("lower_state", BlockState.CODEC).orElse(Blocks.AIR.defaultBlockState());
+        BlockState upper = payload.read("upper_state", BlockState.CODEC).orElse(Blocks.AIR.defaultBlockState());
+        CompoundTag lowerBe = payload.read("lower_be", CompoundTag.CODEC).orElseGet(CompoundTag::new);
+        CompoundTag upperBe = payload.read("upper_be", CompoundTag.CODEC).orElseGet(CompoundTag::new);
+        UUID id = payload.read("tardis_id", UUIDUtil.CODEC).orElse(null);
+        FallingTardisExteriorEntity e = new FallingTardisExteriorEntity(DMEntityTypes.FALLING_TARDIS, level);
+        e.setup(lower, upper, lowerBe, upperBe, id);
+        e.setPos(x, y, z);
+        e.setDeltaMovement(motion);
+        e.startY = startY;   // ★ 起飞高度，不是当前高度
+        e.forceChunkAt(level, ChunkPos.containing(e.blockPosition()));
+        return level.addFreshEntity(e) ? e : null;
     }
 
     // ---------------- 熄灭阶段（功能6的火焰渐熄） ----------------
@@ -339,7 +365,6 @@ public class FallingTardisExteriorEntity extends Entity {
         this.forcedChunk = null;
     }
 
-    /** ★ 老实现的泄漏修在这：AIT 只在 stopFalling 释放——/kill、void 冻结都会把区块永久强载 */
     @Override
     public void remove(RemovalReason reason) {
         releaseForcedChunk();
@@ -375,8 +400,8 @@ public class FallingTardisExteriorEntity extends Entity {
         output.store("upper_be", CompoundTag.CODEC, this.upperBeNbt);
         if (this.tardisId != null) output.store("tardis_id", UUIDUtil.CODEC, this.tardisId);
         output.store("frozen", Codec.BOOL, this.frozen);
-        if (!Double.isNaN(this.startY)) output.store("start_y", Codec.DOUBLE, this.startY);   // ★ AIT 的老坑：不存 startY，重启后火焰/冲击档位全错
-        output.store("extinguish", Codec.INT, this.extinguishTicks);                          // 熄灭阶段重启也能续
+        if (!Double.isNaN(this.startY)) output.store("start_y", Codec.DOUBLE, this.startY);
+        output.store("extinguish", Codec.INT, this.extinguishTicks);
     }
 
     @Override

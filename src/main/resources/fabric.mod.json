@@ -9,8 +9,8 @@
         "Icarwas / 二把手"
 	],
 	"contact": {
-		"homepage": "https://fabricmc.net/",
-		"sources": "https://github.com/FabricMC/fabric-example-mod"
+		"homepage": "https://github.com/smallmoss233",
+		"sources": "https://github.com/smallmoss233/DOCTOR-M-Next"
 	},
 	"license": "MIT",
 	"icon": "assets/doctor_m/icon.png",
@@ -27,7 +27,6 @@
         ]
 	},
 	"mixins": [
-      "mosslib.mixins.json",
       "doctor_m.mixins.json",
       {
 			"config": "doctor_m.client.mixins.json",
@@ -38,6 +37,8 @@
 		"fabricloader": ">=0.19.5",
 		"minecraft": "~26.3",
 		"java": ">=25",
-		"fabric-api": "*"
-	}
+		"fabric-api": "*",
+
+        "mosslib": "1.0.0"
+    }
 }

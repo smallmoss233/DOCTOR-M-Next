@@ -66,6 +66,11 @@ import java.util.concurrent.ConcurrentHashMap;
  * {@link #render} 入口再设一道——framegraph acquire（→ vkCreateImage）是历史
  * 崩溃现场，闸门必须离现场越近越好。
  *
+ * <p><b>SkyRenderer target 契约</b>：SkyRenderer 构造时抓 {@code gameRenderer.mainRenderTarget()}
+ * 对象引用，每次 render 动态调 {@code getColorTextureView()}。FBO 空闲销毁后重建 = 新
+ * RenderTarget 对象，旧对象视图为 null → NPE。本类 {@link #lastRenderTarget} 追踪 target
+ * 对象身份，换对象就无条件重置 SkyRenderer（{@link LevelRendererAccessor#doctor_m$setSkyRenderer}）。
+ *
  * <p><b>线程契约</b>：所有状态仅客户端主线程访问。CONTEXTS 用
  * ConcurrentHashMap 只是给「维度切换错峰钩子」未来可能异步化留的零成本保险。
  */
@@ -137,6 +142,12 @@ public final class PortalDimRenderContext {
     final LevelRenderState renderState;     // state2
     final Camera camera;                    // cam2
     private int lastWidth = -1, lastHeight = -1;
+    /**
+     * 上次用的 RenderTarget 对象引用。SkyRenderer 构造时抓的就是它，
+     * FBO 空闲销毁后重建会换对象 → SkyRenderer 攥着旧对象 → getColorTextureView() 返回 null。
+     * 换对象就必须重置 SkyRenderer。
+     */
+    private RenderTarget lastRenderTarget;
     private final LevelExtractor vanillaExtractor;
 
     /** getViewRotationMatrix 的复用槽：Frustum 构造即消费，读方（extract）返回前同步跑完，跨门复用安全 */
@@ -190,15 +201,24 @@ public final class PortalDimRenderContext {
         if (!isProjectionReasonable(frustum.projectionMatrix)) return false;
         if (!isVecFinite(portalCam.position)) return false;
 
+        boolean hadViewsBefore = target != null && hasViews(target);
+        if (!ensureTargetBuffers(target, width, height)) return false;
+        boolean targetRebuilt = !hadViewsBefore;
+
+        boolean targetChanged = (this.lastRenderTarget != target);
+        this.lastRenderTarget = target;
+
         Minecraft mc = Minecraft.getInstance();
         var deltaTracker = mc.getDeltaTracker();
         float partialTick = deltaTracker.getGameTimeDeltaPartialTick(true);
 
-        // 尺寸实际变化才 resize + 重建天空盘（SkyRenderer 持独立显存资源，避免无谓重建）
-        if (width != lastWidth || height != lastHeight) {
+        boolean sizeChanged = (width != lastWidth || height != lastHeight);
+        if (sizeChanged) {
             lastWidth = width;
             lastHeight = height;
             this.levelRenderer.resize(width, height);
+        }
+        if (sizeChanged || targetRebuilt || targetChanged) {
             ((LevelRendererAccessor) this.levelRenderer).doctor_m$setSkyRenderer(null);
         }
 
@@ -315,15 +335,45 @@ public final class PortalDimRenderContext {
             StpConfig.warn("portal ctx close: failed to restore vanilla extractor on {}",
                     this.level.dimension().identifier(), t);
         }
-        try {
-            ((LevelRendererAccessor) this.levelRenderer).doctor_m$setSkyRenderer(null);
-        } catch (Throwable t) {
-            StpConfig.warn("portal ctx close: failed to drop sky renderer", t);
-        }
+
         try {
             this.levelRenderer.close();
         } catch (Throwable t) {
             StpConfig.warn("portal ctx close: levelRenderer.close failed", t);
         }
+        try {
+            ((LevelRendererAccessor) this.levelRenderer).doctor_m$setSkyRenderer(null);
+        } catch (Throwable t) {
+            StpConfig.warn("portal ctx close: failed to drop sky renderer", t);
+        }
+        this.lastRenderTarget = null;
+    }
+
+    /** 上次目标无效告警时刻——每秒最多一条，避免每帧刷屏 */
+    private static volatile long lastBadTargetWarnMs;
+
+    /**
+     * 目标保险带：颜色/深度纹理 view 为 null 就别喂 LevelRenderer——帧图 importExternal 把 null 原样导进去，
+     * SkyRenderer 第一个 createRenderPass 就 NPE（"colorTexture is null"，天空只是第一个摸它的）。
+     * 没纹理 = 0 尺寸 / 销毁后没重建 / 分配失败：先按当前尺寸重建一次，还不行就本帧不渲（调用方保持冻结显示）。
+     */
+    private static boolean ensureTargetBuffers(RenderTarget target, int width, int height) {
+        if (target == null || width <= 0 || height <= 0) return false;
+        if (hasViews(target)) return true;
+        long now = System.currentTimeMillis();
+        if (now - lastBadTargetWarnMs > 1000L) {
+            lastBadTargetWarnMs = now;
+            StpConfig.warn("portal target has no texture views ({}x{}), rebuilding", width, height);
+        }
+        try {
+            target.resize(width, height);
+        } catch (RuntimeException t) {
+            return false;
+        }
+        return hasViews(target);
+    }
+
+    private static boolean hasViews(RenderTarget target) {
+        return target.getColorTextureView() != null && (!target.hasDepth() || target.getDepthTextureView() != null);
     }
 }

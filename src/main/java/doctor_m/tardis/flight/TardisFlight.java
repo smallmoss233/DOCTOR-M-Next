@@ -26,20 +26,23 @@ import net.minecraft.world.level.block.state.BlockState;
  * <h2>状态与时序</h2>
  * <pre>
  * LANDED ──油门>0──► TAKEOFF(360t) ──倒计时结束──► FLYING
- * │                                      │
+ * │                                   │
  * └────── LANDING(400t) ◄──油门==0/抵达──┤
- *          │                             │
- *          └──倒计时结束──► LANDED        │ 驻车制动拉起
- *                                        ▼
- *          CRASHING(重力坠落) ──撞地砸坑──► CRASHED(24000t) ──► LANDED
+ * │                                   │
+ * └──倒计时结束──► LANDED │ 驻车制动拉起   ▼
+ *                         CRASHING(重力坠落) ──撞地砸坑──► CRASHED(24000t) ──► LANDED
  * </pre>
+ *
+ * <h2>RWF 例外</h2>
+ * {@code TardisState.RWF}（真实世界飞行）也是飞行相位，但由 {@link doctor_m.tardis.flight.RwfManager}
+ * 与 RwfTardisEntity 驱动，本类的 tick / 起飞入口一律跳过它。
  *
  * <h2>坠机红罩同步</h2>
  * 控件实体的 synced crashed 位是客户端红滤镜的唯一数据源（{@code TardisClientCrashState} 每帧镜像它）。
  * 本类负责活体翻转的两个广播点：
  * <ul>
- *   <li>{@code finishCrash}：撞地置 CRASHED 后 {@code broadcastCrashed(true)} —— 红罩当场点亮</li>
- *   <li>{@code tickCrashed} 修复分支：置 STANDBY 后 {@code broadcastCrashed(false)} —— 红罩当场退掉</li>
+ * <li>{@code finishCrash}：撞地置 CRASHED 后 {@code broadcastCrashed(true)} —— 红罩当场点亮</li>
+ * <li>{@code tickCrashed} 修复分支：置 STANDBY 后 {@code broadcastCrashed(false)} —— 红罩当场退掉</li>
  * </ul>
  * 实体重建 / 读档时的对位由 {@code ConsoleControlEntity#syncFromTardis} 兜底，不在此处重复。
  * 顺序铁律：broadcast 永远排在 setState <b>之后</b>——其他逻辑读 state 时要看到新值。
@@ -130,7 +133,6 @@ public final class TardisFlight {
         if (speed <= 0) return false;
         if (!data.hasDestination()) return false;
         if (!data.exteriorDim().equals(data.targetDim())) return false;
-
         BlockPos current = data.exteriorPos();
         BlockPos target = data.targetPos();
         double fromX = current.getX() + 0.5;
@@ -140,15 +142,12 @@ public final class TardisFlight {
         double dy = (target.getY() + 0.5) - fromY;
         double dz = (target.getZ() + 0.5) - fromZ;
         double distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
-
         if (distance < 1e-4) return true; // ★ 已停在目的地
-
         // 一步走到位，或按航速朝目标走。用标量算，避免每 tick 给每台飞行中的
         // TARDIS 分配一串 Vec3。
         double scale = (distance <= speed) ? 1.0 : speed / distance;
         BlockPos nextPos = BlockPos.containing(
                 fromX + dx * scale, fromY + dy * scale, fromZ + dz * scale);
-
         if (!nextPos.equals(current)) {
             data.setExterior(data.exteriorDim(), nextPos, data.exteriorFacing());
         }
@@ -161,18 +160,19 @@ public final class TardisFlight {
 
     public static boolean startTakeoff(MinecraftServer server, TardisData data) {
         if (data.isInteriorChanging()) return false;
-
+        // ★ RWF 飞行中：外壳实体正骑在天上，禁止再走 DEMAT（防御纵深——
+        //   下面的 STANDBY 检查其实已覆盖，显式写出来做意图文档）。
+        if (data.state() == TardisState.RWF) return false;
         // ★ 坠毁维修中：一切起飞尝试（推油门/指令/遥控器）一律失败 + 故障音 + 红字。
         if (data.state() == TardisState.CRASHED) {
             TardisFlightEffects.playInteriorSound(server, data, DMSounds.TAKEOFF, 1.0f, 1.0f);
-            TardisFlightEffects.broadcastInteriorMessage(server, data, Component.translatable("message.doctor_m.tardis.crashed.start_denied")
-                    .withStyle(ChatFormatting.RED));
+            TardisFlightEffects.broadcastInteriorMessage(server, data,
+                    Component.translatable("message.doctor_m.tardis.crashed.start_denied")
+                            .withStyle(ChatFormatting.RED));
             return false;
         }
-
         // 仅待机（通电且已着陆）可起飞：关机、飞行相位、换内饰中一律拒绝。
         if (data.state() != TardisState.STANDBY) return false;
-
         TardisDoorManager.setDoorOpen(server, data, false);
         data.setState(TardisState.TAKEOFF, TAKEOFF_TICKS);
         TardisManager.getRegistry(server).setDirty();
@@ -210,10 +210,8 @@ public final class TardisFlight {
      */
     public static boolean startCrash(MinecraftServer server, TardisData data) {
         if (data.state() != TardisState.FLYING) return false;
-
         TardisManager.setControlTier(server, data, ControlTypes.THROTTLE.id(), 0); // 收油门（数据 + 杆）
         TardisFlightEffects.removeExterior(server, data); // 保险：飞行中外门本就拆了，改坐标前必须无残留
-
         // 有目的地 → 坠在目的地上空；没有 → 坠在原地。不应用罗盘朝向。
         if (data.hasDestination()) {
             data.setExterior(data.targetDim(), data.targetPos(), data.exteriorFacing());
@@ -221,17 +219,16 @@ public final class TardisFlight {
         }
         ServerLevel level = server.getLevel(data.exteriorDim());
         if (level == null) return startLanding(server, data); // 目的地维度没加载：退化成普通降落，别卡死天上
-
         // 升到坠落起点
         BlockPos pos = data.exteriorPos();
         int highY = Mth.clamp(pos.getY() + CRASH_HEIGHT, level.getMinY() + 2, level.getMaxY() - 4);
         data.setExterior(data.exteriorDim(), new BlockPos(pos.getX(), highY, pos.getZ()), data.exteriorFacing());
         TardisFlightEffects.placeExterior(server, data); // ★ 快速现形
-
         data.setState(TardisState.CRASHING, 0); // stateTicks 从 0 递减，elapsed = -remaining
         TardisManager.getRegistry(server).setDirty();
-        TardisFlightEffects.broadcastInteriorMessage(server, data, Component.translatable("message.doctor_m.tardis.crash.begin")
-                .withStyle(ChatFormatting.RED));
+        TardisFlightEffects.broadcastInteriorMessage(server, data,
+                Component.translatable("message.doctor_m.tardis.crash.begin")
+                        .withStyle(ChatFormatting.RED));
         return true;
     }
 
@@ -240,6 +237,9 @@ public final class TardisFlight {
     // =========================================================
 
     public static void tick(MinecraftServer server, TardisData data) {
+        // ★ RWF 不归本状态机管（RwfTardisEntity 自己 tick）——防御纵深，
+        //   TardisManager.tickAll 已在调用前拦掉，这里再拦一次。
+        if (data.state() == TardisState.RWF) return;
         int t = data.stateTicks() - 1;
         switch (data.state()) {
             case TAKEOFF -> tickTakeoff(server, data, t);
@@ -271,18 +271,17 @@ public final class TardisFlight {
     /** 飞行：推进位移、稳定器抵达自动降落、按油门决定降落、循环播放飞行音效。 */
     private static void tickFlying(MinecraftServer server, TardisData data, int remaining) {
         boolean arrived = tickMovement(server, data);
-
         // ★ 稳定器自动降落：抵达 → 稳定器收油门（杆动画归零）→ LANDING。
         if (arrived && StabilizerBehavior.isActive(data)) {
             // 走广播版归零：数据 + 杆一起落。直写不广播，杆会一直停在第三格。
             TardisManager.setControlTier(server, data, ControlTypes.THROTTLE.id(), 0);
             startLanding(server, data);
             TardisManager.getRegistry(server).setDirty();
-            TardisFlightEffects.broadcastInteriorMessage(server, data, Component.translatable("message.doctor_m.stabilizer.auto_landing")
-                    .withStyle(ChatFormatting.AQUA));
+            TardisFlightEffects.broadcastInteriorMessage(server, data,
+                    Component.translatable("message.doctor_m.stabilizer.auto_landing")
+                            .withStyle(ChatFormatting.AQUA));
             return;
         }
-
         // 油门归零 → 立即降落（不等倒计时）
         if (data.throttle() == 0) {
             startLanding(server, data);
@@ -303,8 +302,7 @@ public final class TardisFlight {
             data.setStateTicks(remaining);
             return;
         }
-        data.setState(TardisState.STANDBY, 0);
-        // 广播版归零：数据 + 杆一起落。⚠️ 别再补 data.setThrottle(0) 直写——
+        data.setState(TardisState.STANDBY, 0); // 广播版归零：数据 + 杆一起落。⚠️ 别再补 data.setThrottle(0) 直写——
         // 直写排在前面会把值悄悄写掉，广播版一看值没变就短路 return，杆动画永远不发。
         TardisManager.setControlTier(server, data, ControlTypes.THROTTLE.id(), 0);
         TardisManager.getRegistry(server).setDirty();
@@ -317,11 +315,10 @@ public final class TardisFlight {
         if (level == null) {
             finishCrash(server, data, current);
             return;
-        } // 维度中途卸载：就地判撞
-
+        }
+        // 维度中途卸载：就地判撞
         int elapsed = -remaining; // setState(0) 起跳，递增
         int speed = (int) Math.min(1 + elapsed / 5.0, CRASH_MAX_SPEED); // 重力加速：1 → 8 格/tick
-
         for (int i = 0; i < speed; i++) { // 逐格探，防高速穿模
             BlockPos below = current.below();
             if (below.getY() < level.getMinY()) {
@@ -331,10 +328,9 @@ public final class TardisFlight {
             if (solid(level, below)) {
                 finishCrash(server, data, below);
                 return;
-            } // 撞地
+            }
             current = below;
         }
-
         // 本 tick 没撞：外门整体下移。顺序铁律：先拆旧位（removeExterior 读的是 data 里的旧坐标）
         TardisFlightEffects.removeExterior(server, data);
         data.setExterior(data.exteriorDim(), current, data.exteriorFacing());
@@ -351,7 +347,6 @@ public final class TardisFlight {
     private static void finishCrash(MinecraftServer server, TardisData data, BlockPos surface) {
         ServerLevel level = server.getLevel(data.exteriorDim());
         TardisFlightEffects.removeExterior(server, data); // 先拆旧位（data 还指着坠落坐标）
-
         if (level != null) {
             int r = CRASH_CRATER_RADIUS;
             // 砸坑：球形炸掉半径内方块，不掉落（碎块粒子补视觉）
@@ -359,12 +354,11 @@ public final class TardisFlight {
                 if (p.distSqr(surface) > (double) r * r) continue;
                 BlockState st = level.getBlockState(p);
                 if (st.isAir() || st.getDestroySpeed(level, p) < 0) continue; // 空气 / 基岩砸不穿
-                if (st.getCollisionShape(level, p).isEmpty()) continue;         // 草和花不配挨砸
-                level.levelEvent(2001, p, Block.getId(st));                    // 碎块粒子 + 破坏音
+                if (st.getCollisionShape(level, p).isEmpty()) continue;      // 草和花不配挨砸
+                level.levelEvent(2001, p, Block.getId(st)); // 碎块粒子 + 破坏音
                 level.setBlock(p, Blocks.AIR.defaultBlockState(), 3);
             }
         }
-
         // 坐进坑底：从撞击点往下找实心支撑（坑砸出来后自然下沉几格）
         BlockPos rest = surface;
         if (level != null) {
@@ -374,18 +368,17 @@ public final class TardisFlight {
             level.setBlock(rest, Blocks.AIR.defaultBlockState(), 3); // 外门柱 1×2 头顶清场
             level.setBlock(rest.above(), Blocks.AIR.defaultBlockState(), 3);
         }
-
         data.setExterior(data.exteriorDim(), rest, data.exteriorFacing());
         TardisFlightEffects.placeExterior(server, data);
         data.setState(TardisState.CRASHED, CRASHED_TICKS);
         TardisManager.getRegistry(server).setDirty();
-        TardisManager.broadcastCrashed(server, data, true);  // ★ 撞地这帧：活体点亮客户端红罩
-
+        TardisManager.broadcastCrashed(server, data, true); // ★ 撞地这帧：活体点亮客户端红罩
         TardisFlightEffects.playSound(server, data, SoundEvents.GENERIC_EXPLODE.value(), 1.4f, 0.7f);
         TardisFlightEffects.playInteriorSound(server, data, SoundEvents.GENERIC_EXPLODE.value(), 1.0f, 0.5f);
         TardisFlightEffects.spawnCrashEffects(server, data); // 撞击瞬间先来一撮大的
-        TardisFlightEffects.broadcastInteriorMessage(server, data, Component.translatable("message.doctor_m.tardis.crash.impact")
-                .withStyle(ChatFormatting.RED));
+        TardisFlightEffects.broadcastInteriorMessage(server, data,
+                Component.translatable("message.doctor_m.tardis.crash.impact")
+                        .withStyle(ChatFormatting.RED));
     }
 
     /**
@@ -405,8 +398,9 @@ public final class TardisFlight {
         TardisManager.broadcastCrashed(server, data, false); // ★ 修完这帧：活体退红，别等实体重建
         TardisManager.setControlTier(server, data, ControlTypes.THROTTLE.id(), 0);
         TardisManager.getRegistry(server).setDirty();
-        TardisFlightEffects.broadcastInteriorMessage(server, data, Component.translatable("message.doctor_m.tardis.crash.repaired")
-                .withStyle(ChatFormatting.GREEN));
+        TardisFlightEffects.broadcastInteriorMessage(server, data,
+                Component.translatable("message.doctor_m.tardis.crash.repaired")
+                        .withStyle(ChatFormatting.GREEN));
     }
 
     private static boolean solid(ServerLevel level, BlockPos pos) {
@@ -442,8 +436,9 @@ public final class TardisFlight {
         TardisManager.broadcastCrashed(server, data, false); // ★ 同 tickCrashed 修复分支：翻转后广播，红罩当场退
         TardisManager.setControlTier(server, data, ControlTypes.THROTTLE.id(), 0);
         TardisManager.getRegistry(server).setDirty();
-        TardisFlightEffects.broadcastInteriorMessage(server, data, Component.translatable("message.doctor_m.tardis.crash.repaired")
-                .withStyle(ChatFormatting.GREEN));
+        TardisFlightEffects.broadcastInteriorMessage(server, data,
+                Component.translatable("message.doctor_m.tardis.crash.repaired")
+                        .withStyle(ChatFormatting.GREEN));
         return true;
     }
 

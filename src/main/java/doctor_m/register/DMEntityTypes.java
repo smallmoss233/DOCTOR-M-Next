@@ -2,6 +2,7 @@ package doctor_m.register;
 
 import doctor_m.tardis.console.control.ConsoleControlEntity;
 import doctor_m.tardis.entities.FallingTardisExteriorEntity;
+import doctor_m.tardis.entities.RwfTardisEntity;
 import mosslib.core.api.AutoRegister;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
@@ -77,6 +78,21 @@ public final class DMEntityTypes {
                     .noSummon()
                     .fireImmune() // 岩浆保险：烧没 = 丢整个 TARDIS 入口
                     .build(ResourceKey.create(Registries.ENTITY_TYPE, Identifier.fromNamespaceAndPath("doctor_m", "falling_tardis"))));
+
+    // =========================================================
+    // RWF实体
+    // =========================================================
+
+    public static final EntityType<RwfTardisEntity> RWF_TARDIS = AutoRegister.entity(
+            "doctor_m", "rwf_tardis",
+            EntityType.Builder.<RwfTardisEntity>of(RwfTardisEntity::new, MobCategory.MISC)
+                    .sized(0.98f, 1.96f)
+                    .noSummon()
+                    .fireImmune()
+                    .clientTrackingRange(256)
+                    .updateInterval(3)
+                    .build(ResourceKey.create(Registries.ENTITY_TYPE,
+                            Identifier.fromNamespaceAndPath("doctor_m", "rwf_tardis"))));
 
     // =========================================================
     // 注册入口

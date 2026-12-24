@@ -3,7 +3,11 @@
 	"package": "doctor_m.mixin",
 	"compatibilityLevel": "JAVA_25",
 	"mixins": [
-      "StpShadowDespawnMixin"
+      "StpShadowDespawnMixin",
+      "RwfShiftMixin",
+      "RwfBlockInteractMixin",
+      "RwfRiderNoDamageMixin",
+      "ServerGamePacketListenerMixin"
     ],
 	"injectors": {
 		"defaultRequire": 1

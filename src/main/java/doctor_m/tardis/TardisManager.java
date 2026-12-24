@@ -7,6 +7,7 @@ import doctor_m.tardis.console.control.ControlTypes;
 import doctor_m.tardis.console.control.behavior.LandingFacingBehavior;
 import doctor_m.tardis.data.TardisData;
 import doctor_m.tardis.data.TardisRegistryData;
+import doctor_m.tardis.data.TardisState;
 import doctor_m.tardis.dimension.TardisDimensions;
 import doctor_m.tardis.door.TardisDoorManager;
 import doctor_m.tardis.door.TardisTeleporter;
@@ -28,7 +29,6 @@ import java.util.List;
 import java.util.UUID;
 
 public final class TardisManager {
-
     private TardisManager() {}
 
     // ================================================================
@@ -132,18 +132,13 @@ public final class TardisManager {
     // 创建 / 恢复 / 删除
     // ================================================================
 
-    public static TardisData createNewTardis(MinecraftServer server, UUID owner, ResourceKey<Level> exteriorDim, BlockPos exteriorPos, Direction exteriorFacing) {
+    public static TardisData createNewTardis(MinecraftServer server, UUID owner,
+                                             ResourceKey<Level> exteriorDim, BlockPos exteriorPos,
+                                             Direction exteriorFacing) {
         UUID id = UUID.randomUUID();
         BlockPos interiorPos = new BlockPos(0, 64, 0);
         TardisData data = new TardisData(
-                id,
-                owner,
-                exteriorDim,
-                exteriorPos,
-                exteriorFacing,
-                interiorPos,
-                exteriorFacing,
-                List.of()
+                id, owner, exteriorDim, exteriorPos, exteriorFacing, interiorPos, exteriorFacing, List.of()
         );
         data.setInteriorBuilt(false);
         data.setTier(ControlTypes.LANDING_FACING.id(), LandingFacingBehavior.tierOf(exteriorFacing));
@@ -203,7 +198,8 @@ public final class TardisManager {
         return TardisInteriorManager.requestInteriorChange(server, data, newId);
     }
 
-    public static void setDestination(MinecraftServer server, TardisData data, ResourceKey<Level> dim, BlockPos pos) {
+    public static void setDestination(MinecraftServer server, TardisData data,
+                                      ResourceKey<Level> dim, BlockPos pos) {
         data.setDestination(dim, pos);
         getRegistry(server).setDirty();
     }
@@ -228,7 +224,8 @@ public final class TardisManager {
             if (data.isInteriorChanging()) {
                 TardisInteriorManager.tickInteriorChange(server, data);
             }
-            if (data.state().isFlightPhase()) {
+            // ★ RWF 是飞行相位但不走 TardisFlight——由 RwfTardisEntity 自己 tick
+            if (data.state().isFlightPhase() && data.state() != TardisState.RWF) {
                 TardisFlight.tick(server, data);
             }
         }
@@ -240,7 +237,9 @@ public final class TardisManager {
         getRegistry(server).setDirty();
         ServerLevel interior = getInteriorLevel(server, data);
         if (interior == null) return;
-        for (ConsoleControlEntity e : interior.getEntities(EntityTypeTest.forClass(ConsoleControlEntity.class), c -> typeId.equals(c.getControlTypeId()))) {
+        for (ConsoleControlEntity e : interior.getEntities(
+                EntityTypeTest.forClass(ConsoleControlEntity.class),
+                c -> typeId.equals(c.getControlTypeId()))) {
             e.applyTier(tier);
         }
     }
@@ -253,8 +252,8 @@ public final class TardisManager {
      * 把 crashed 位批量写到内饰维度所有控件实体上——这是客户端红滤镜的唯一数据源
      * （{@code TardisClientCrashState} 每帧镜像它）。
      *
-     * <p>活体翻转的两个调用点都在 {@link TardisFlight}：撞地置 CRASHED 后写 true、
-     * 修完置 STANDBY 后写 false。顺序铁律：必须在 setState <b>之后</b>调，
+     * <p>活体翻转的两个调用点都在 {@link TardisFlight}：
+     * 撞地置 CRASHED 后写 true、修完置 STANDBY 后写 false。顺序铁律：必须在 setState <b>之后</b>调，
      * 实体端读状态时要看到新值。
      *
      * <p>实体上的位是运行时镜像，不入注册表持久化（不用 setDirty）；

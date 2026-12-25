@@ -196,6 +196,9 @@
   "doctor_m.rwf.autopilot_phase_done": "已穿过障碍，恢复实体状态",
   "doctor_m.rwf.autopilot_phase_kept": "巡航结束：仍在方块中，半去物质化保持，飞到空处后按 Y 解除",
   "doctor_m.rwf.autopilot_stuck": "巡航受阻，已取消并交还控制",
+  "doctor_m.rwf.autopilot_dodge": "预判绕行：前方障碍",
+  "doctor_m.rwf.autopilot_hoist": "爬升：避开水面/地形",
+  "doctor_m.rwf.autopilot_retarget": "巡航电脑：复查地表，目标高度调整为 %s",
 
   "doctor_m.command.tardis.rwf.start": "RWF 已启动——往哪看往哪飞，Space/Shift 升降",
   "doctor_m.command.tardis.rwf.stop": "RWF 已解除",

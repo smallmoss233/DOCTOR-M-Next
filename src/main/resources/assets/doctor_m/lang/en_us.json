@@ -196,6 +196,9 @@
   "doctor_m.rwf.autopilot_phase_done": "Passed the obstacle — solid again",
   "doctor_m.rwf.autopilot_phase_kept": "Autopilot ended while inside blocks — phasing kept; fly into open space and press the phase key to end",
   "doctor_m.rwf.autopilot_stuck": "Autopilot blocked — cancelled, control returned",
+  "doctor_m.rwf.autopilot_dodge": "Predictive dodge: obstacle ahead",
+  "doctor_m.rwf.autopilot_hoist": "Climbing: clearing water/terrain",
+  "doctor_m.rwf.autopilot_retarget": "Autopilot: surface re-scanned, target Y adjusted to %s",
 
   "doctor_m.command.tardis.rwf.start": "RWF engaged — look where you want to go, Space/Shift for altitude",
   "doctor_m.command.tardis.rwf.stop": "RWF disengaged",

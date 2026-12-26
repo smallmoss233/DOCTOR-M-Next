@@ -66,14 +66,16 @@ import java.util.*;
  * <p><b>一致性约束</b>：mask（{@link #getActiveHoles}）与 quad 必须严格同源于
  * {@code activeThisFrame}——两边各自剔除会出现「洞打了但没画 quad」的黑洞门。
  *
- * <p><b>摇晃补偿契约（2026-12 六次修订）</b>：
+ * <p><b>摇晃补偿契约（2026-12 七次修订）</b>：
  * <ul>
  * <li>vanilla 26.3 把 bobView（视图空间平移 {@code t_bob}）折进投影矩阵后
  * 上传，地形/门框的最终变换是 {@code P_bob · V_main · T(-pos)}。
  * quad 沿用同一份投影 buffer + viewRotationMatrix，与地形完全同源，
  * 随门框一起 bob。</li>
  * <li>虚拟相机<b>不复刻 bob 公式</b>，t_bob 由 {@link #effectiveEyePos} 按可靠性从
- * 四级源提取，任一源给出 null / 零 / 超幅都<b>贯通到下一源</b>（绝不硬中止）。
+ * 四级源提取，任一源给出 null / 超幅都<b>贯通到下一源</b>（绝不硬中止）；
+ * <b>零位移是合法状态</b>（站立时 bob = 0），源给出零 = 本帧无需补偿，
+ * <b>不得当作源失效</b>——那是「急停颤抖」的根源（见历史踩坑最后一条）。
  * <b>每个源的输出空间不同，转换各自就近完成</b>：源 0/1（投影快照）与源 3（复刻
  * bobView 公式）产出<b>视图空间</b>位移，由 {@link #viewToWorldDisplacement} 做 Rᵀ
  * 转世界；源 2（MAIN_POSE 平移列）按仿射分解恒等式 {@code pose·v = M₃·v + τ}
@@ -95,18 +97,20 @@ import java.util.*;
  * 读到的投影/pose 快照滞后一帧。每源保留最近两次采样
  * （{@link #MAIN_PROJ_SNAP}/{@link #MAIN_PROJ_SNAP_PREV}、
  * {@link #POSE_TAU_A}/{@link #POSE_TAU_B}），按 {@code t_est = A + (A−B)·g}
- * 外推一帧，<b>增益按向量夹角分两档</b>：
+ * 外推一帧，<b>增益按向量夹角平滑过渡</b>：
  * <ul>
- * <li>{@code cos∠(A,B) > 0.995}（方向相同 = 相位冻结）→
- * {@code g = clamp(|A|/|B|, 0.5, 1.5)}。<b>只在急停时成立</b>：walkDist 停增、
+ * <li>{@code cos∠(A,B) → 0.999}（方向相同 = 相位冻结，急停）→
+ * {@code g → clamp(|A|/|B|, 0.5, 1.5)}。<b>只在急停时成立</b>：walkDist 停增、
  * φ 不动，bob 幅度按 walkAnimation.speed 几何收敛，|A|/|B| 恰为真实衰减比
  * → 外推精确命中本帧值。</li>
- * <li>否则（方向在转 = 稳态行走 / 起步）→ {@code g = 1} 纯线性外推。
- * bob 向量沿椭圆 {@code (0.5·sinφ, -|cosφ|)·b} 旋转，模长本身在
+ * <li>{@code cos∠(A,B) ≤ 0.995}（方向在转 = 稳态行走 / 起步）→ {@code g = 1}
+ * 纯线性外推。bob 向量沿椭圆 {@code (0.5·sinφ, -|cosφ|)·b} 旋转，模长本身在
  * {@code [0.5b, b]} 之间波动，<b>|A|/|B| 是噪声而不是衰减比</b>；
  * 旧代码无条件拿它当增益，会让 g 逐帧在 [0.5,1.5] 乱跳、外推量跟着抖
  * → 开预测反而左右晃。线性外推误差为 {@code |A|·Δφ²}（二阶小量）。</li>
  * </ul>
+ * 两档之间<b>平滑过渡</b>（cosTheta 0.995~0.999 线性插值）——硬阈值会在
+ * 减速时被 Δφ 扫过，g 逐帧在 1 与衰减比之间切换，本身就是抖动源。
  * <b>外推结果不得反向/爆幅</b>（|out| > 1.5·|A| 视为噪声放大，退回 A）；
  * 帧戳保证同帧多次采集不参与预测，且同帧重复采集<b>不会污染 A/B 历史</b>。</li>
  * <li><b>离屏 bob 对齐</b>：采用「虚拟相机用补偿后的 eyeEff + 离屏期间临时关闭
@@ -152,6 +156,13 @@ import java.util.*;
  * 永远不匹配 → 静默跳源；② 补上 slice 分支后发现该 UBO 无
  * {@code USAGE_MAP_READ}，map 必抛，每帧一次刷了 5697 条堆栈。
  * 最终修复 = 放弃 GPU 读，在 {@code renderLevel} 里截获 CPU 侧 {@code Matrix4f}。</li>
+ * <li><b>「零」被误判为「源失效」→ 急停颤抖</b>：usableBob 把 |d| ≤ 1e-4 也判为
+ * null，急停衰减到 0 附近时投影源（正确给出 ≈0）被拒、legacy 顶上来——而 legacy
+ * 读的是 entityRenderState 的冻结残值（实测 |d|=0.0039，逐帧不变），两源在 0 与
+ * 0.0039 之间逐帧交替；预测的浮点噪声恰好让 |d| 在阈值上下摆动，抖动持续不收敛。
+ * 修复三处 = ① 零是合法值，usableBob 只拒超幅；② 投影源一旦建立绝不再回落
+ * legacy；③ 预测增益硬阈值改平滑过渡（减速时 Δφ 扫过阈值，g 在 1 与衰减比之间
+ * 切换，本身是抖动源）。</li>
  * </ul>
  */
 public final class PortalViewManager {
@@ -258,7 +269,7 @@ public final class PortalViewManager {
     /**
      * 一帧预测开关。快照滞后一帧，关掉它急停/起步会有一帧衰减量的可见小晃。
      */
-    private static final boolean BOB_PREDICT = true;
+    private static final boolean  BOB_PREDICT = false;
     /** bob 源 trace：每 16 帧打一条源名与模长。排查完改回 false（编译期常量，false 时分支被折叠，零开销）。 */
     private static final boolean BOB_TRACE = true;
     /** bob 补偿 warn 去重（消息为有限常量集，仅渲染线程访问）。 */
@@ -364,7 +375,7 @@ public final class PortalViewManager {
      * A−B≈0 使预测静默失效、或被后一次采集覆盖成错位样本。
      *
      * <p><b>离屏渲染期间直接丢弃</b>：门户 FBO 的投影是视锥投影，不是主投影，
-     * 抓到会把 A/B 污染成视锥矩阵 → 反解出垃圾。
+     * 把到会把 A/B 污染成视锥矩阵 → 反解出垃圾。
      */
     public static void captureMainProjection(Matrix4fc projection) {
         if (projection == null) return;
@@ -821,9 +832,10 @@ public final class PortalViewManager {
 
     /**
      * 真实眼位 = {@code camera.pos − 世界位移}，世界位移由四级源按可靠性给出，
-     * 任一源给出 null / 零 / 超幅一律贯通到下一源，全链路无静默失效点、无硬中止。
+     * 任一源给出 null / 超幅一律贯通到下一源，全链路无静默失效点、无硬中止；
+     * <b>零位移是合法状态</b>（站立时 bob = 0），源给出零 = 本帧无需补偿，不贯通。
      * 源 0/1/2 均带<b>一帧自适应预测</b>（驱动点在 GameRenderer.render HEAD，快照滞后
-     * 一帧；增益按向量夹角分档——相位冻结（急停）才用衰减比，相位在转（稳态行走）
+     * 一帧；增益按向量夹角平滑过渡——相位冻结（急停）才用衰减比，相位在转（稳态行走）
      * 用 g=1 线性外推）。
      * <ol>
      * <li><b>源 0/1：CPU 侧投影快照</b>——视图空间 t_bob，经
@@ -838,7 +850,10 @@ public final class PortalViewManager {
      * <li><b>源 3：legacy 公式</b>——复刻 bobView 的视图空间平移，经 Rᵀ 转世界。
      * 注意它读的是 {@code entityRenderState.bob} / {@code backwardsInterpolatedWalkDistance}
      * 这类<b>采样值</b>，而 vanilla 用的是 {@code lerp(oBob, bob, pt)} 插值值——急停衰减段
-     * 两者差一个步长，这正是「急停往上过度位移」的来源。投影源修好后 legacy 应自动退役。</li>
+     * 两者差一个步长，这正是「急停往上过度位移」的来源。
+     * <b>只在投影源从未建立时兜底</b>（{@code !projectionCaptured}）：站立时 legacy 给出
+     * 冻结的非零残值（实测 0.0039 逐帧不变）而投影源正确给 0，若投影建立后还允许
+     * 回落 legacy，急停衰减末段两源会逐帧交替 = 「急停颤抖」。</li>
      * </ol>
      * 投影源与 pose 源同时有效时做交叉校验（两者本应给出同一个 t_bob，差异过大 = 有一路
      * 被污染，必须 warn 出来而不是静默选一路）。
@@ -884,8 +899,11 @@ public final class PortalViewManager {
         Vector3f worldDisp = projDisp != null ? projDisp : poseDisp;
         String src = projDisp != null ? "projection" : (poseDisp != null ? "pose" : "none");
 
-        // ---- 源 3：legacy 公式（视图空间）→ Rᵀ 转世界 ----
-        if (worldDisp == null) {
+        // ---- 源 3：legacy——只在投影源从未建立时兜底 ----
+        // 投影源一旦建立就绝不再落到 legacy：legacy 读的是 entityRenderState 的采样值，
+        // 站立时给出冻结的非零残值（实测 |d|=0.0039 逐帧不变），而投影源给 0。
+        // 两者在急停衰减末段反复交替 = 「急停颤抖」。
+        if (worldDisp == null && !projectionCaptured) {
             Vector3f t = usableBob(legacyBobVector(camera));
             if (t != null) {
                 worldDisp = viewToWorldDisplacement(t, camera);
@@ -896,7 +914,7 @@ public final class PortalViewManager {
             boolean bobExpected = Minecraft.getInstance().options.bobView().get()
                     && camera.entityRenderState != null && camera.entityRenderState.isPlayer;
             if (bobExpected && (projectionCaptured || poseCaptured)) {
-                // 开着 bobView 却四级源皆空：不是"无需补偿"，是补偿链路断了——不再静默
+                // 开着 bobView 却源皆空：不是"无需补偿"，是补偿链路断了——不再静默
                 warnOnce("portal bob: bobView is on but no source yielded t_bob, compensation disabled");
             }
             traceBob("none", null);
@@ -946,12 +964,18 @@ public final class PortalViewManager {
         return new Vector3f(tx, ty, 0.0f);
     }
 
-    /** 提取结果有效性：null / 零（该源无 bob）/ 超幅（结构不符）一律返回 null，调用方贯通到下一源。 */
+    /**
+     * 提取结果有效性。<b>零位移是合法状态</b>（站立时 bob = 0），不能当作"源失效"。
+     *
+     * <p>旧代码把 |d| ≤ 1e-4 也判为 null，导致急停衰减到 0 附近时投影源被拒、
+     * legacy 顶上来——而 legacy 读的是 entityRenderState 的冻结残值（实测 0.0039，
+     * 逐帧不变），两者交替就是「急停颤抖」。
+     *
+     * <p>只拒绝超幅（|d| > 1 = 折入结构不符，GUI 正交等）。
+     */
     private static Vector3f usableBob(Vector3f t) {
         if (t == null) return null;
-        float len2 = t.lengthSquared();
-        if (len2 <= 1.0e-8f || len2 > 1.0f) return null;
-        return t;
+        return t.lengthSquared() > 1.0f ? null : t;
     }
 
     /** 视图空间位移 → 世界空间位移：viewRotationMatrix 的 3x3 是 world→view 旋转，转置即其逆。 */
@@ -973,7 +997,8 @@ public final class PortalViewManager {
     }
 
     /**
-     * 源 3（兜底）：复刻 bobView 公式，产出<b>视图空间</b>平移（调用方负责 Rᵀ 转世界）。
+     * 源 3（兜底，仅 {@code !projectionCaptured} 时启用）：复刻 bobView 公式，
+     * 产出<b>视图空间</b>平移（调用方负责 Rᵀ 转世界）。
      * entityRenderState.bob / backwardsInterpolatedWalkDistance 在非 DEV 环境下
      * 可能读到 0/脏值（补偿静默失效的根源），只作为最后手段。
      * 返回 null = bobView 关 / 相机实体不是玩家 / 无走路 bob。
@@ -992,22 +1017,24 @@ public final class PortalViewManager {
     // ---- 一帧自适应预测 ----
 
     /**
-     * 预测增益：按 A、B 的向量夹角分两档。
+     * 预测增益：相位冻结（急停）→ 真实衰减比；相位在转（行走）→ 线性外推。
      *
      * <p>bob 向量是 {@code (0.5·sinφ, -|cosφ|)·b}，行走时 φ 匀速增加，向量沿椭圆旋转，
-     * 模长本身在 {@code [0.5b, b]} 之间波动——所以 <b>|A|/|B| 不是衰减比，是噪声</b>。
-     * 旧代码无条件拿它当增益，g 逐帧在 [0.5,1.5] 乱跳，外推量跟着抖，
-     * 表现为「开预测后走路门内画面左右晃、像被拉伸着动」。
-     *
-     * <p>真正的幅度衰减只发生在<b>相位冻结</b>时（急停：walkDist 停增、φ 不动，
+     * 模长本身在 {@code [0.5b, b]} 之间波动——<b>|A|/|B| 不是衰减比，是噪声</b>。
+     * 真正的幅度衰减只发生在<b>相位冻结</b>时（急停：walkDist 停增、φ 不动，
      * bob 按 walkAnimation.speed 几何收敛）。此时 A、B 方向相同，|A|/|B| 才是
      * 真实衰减比，外推精确命中本帧值。
+     *
+     * <p>用<b>平滑过渡</b>代替硬阈值：减速过程中 Δφ 会扫过任何固定阈值
+     * （cosTheta 0.995 这个边界），g 在 1 和 ratio 之间逐帧来回切换，
+     * 本身就是一个抖动源。
      *
      * @param cosTheta A、B 的余弦夹角
      * @param ratio |A|/|B|
      */
     private static float predictionGain(float cosTheta, float ratio) {
-        return cosTheta > 0.995f ? Mth.clamp(ratio, 0.5f, 1.5f) : 1.0f;
+        float w = Mth.clamp((cosTheta - 0.995f) / 0.004f, 0f, 1f); // 0.995 → 0.999
+        return Mth.lerp(1.0f, Mth.clamp(ratio, 0.5f, 1.5f), w);
     }
 
     /**

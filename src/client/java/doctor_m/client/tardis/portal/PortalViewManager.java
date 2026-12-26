@@ -57,7 +57,7 @@ import java.util.*;
  * <p><b>渲染表契约</b>：可见门<b>全部上屏</b>；{@link #MAX_ACTIVE_PER_FRAME} 只是
  * FBO 刷新槽位数（最近门钉扎一槽，其余按饥饿度分配）。没轮到刷新的门沿用上帧
  * FBO（冻结显示）——quadVp 与 FBO 内容自洽，只有有界的视差滞后。
- * 首见门 lastRenderMs=0 天然最饿 → 落地即渲。缓存无容量上限，
+ * 首见门 lastRender_ms=0 天然最饿 → 落地即渲。缓存无容量上限，
  * 回收信号只有时间（FBO 空闲销毁 / 条目闲置整条释放）。
  *
  * <p><b>闸门契约</b>：干旱期已渲染过的门走冻结显示，未渲染过的门不出图；
@@ -66,7 +66,7 @@ import java.util.*;
  * <p><b>一致性约束</b>：mask（{@link #getActiveHoles}）与 quad 必须严格同源于
  * {@code activeThisFrame}——两边各自剔除会出现「洞打了但没画 quad」的黑洞门。
  *
- * <p><b>摇晃补偿契约（2026-12 三次修订）</b>：
+ * <p><b>摇晃补偿契约（2026-12 六次修订）</b>：
  * <ul>
  * <li>vanilla 26.3 把 bobView（视图空间平移 {@code t_bob}）折进投影矩阵后
  * 上传，地形/门框的最终变换是 {@code P_bob · V_main · T(-pos)}。
@@ -78,21 +78,43 @@ import java.util.*;
  * bobView 公式）产出<b>视图空间</b>位移，由 {@link #viewToWorldDisplacement} 做 Rᵀ
  * 转世界；源 2（MAIN_POSE 平移列）按仿射分解恒等式 {@code pose·v = M₃·v + τ}
  * 直接产出<b>世界空间</b>位移 {@code M₃ᵀ·τ}——无论 vanilla 以何种顺序把 bob
- * 合成进 pose 都成立，<b>绝不能叠加 viewRotationMatrixᵀ</b>。</li>
+ * 合成进 pose 都成立，<b>绝不能叠加 viewRotationMatrixᵀ</b>。
+ * 投影源与 pose 源同时有效时做<b>交叉校验</b>：两者本应给出同一个 t_bob，
+ * 差异过大说明其中一路被污染（离屏渲染覆写 MAIN_POSE / GPU buffer 读到脏值），
+ * 必须暴露而不是静默选一路。</li>
+ * <li><b>投影源 = CPU 侧 Matrix4f 截获</b>：GameRendererMixin 在
+ * {@code GameRenderer.renderLevel()} 的 {@code setProjectionMatrix} 调用之前，
+ * 用 {@code @Local} 取走局部变量 {@code projectionMatrix}（此时 bobHurt + bobView
+ * 已合成完毕，屏幕空间特效尚未修改）。<b>GPU 读路径已删除</b>：
+ * {@code getProjectionMatrixBuffer()} 返回的 {@code GpuBufferSlice} 是
+ * {@code USAGE_UNIFORM}，没有 {@code USAGE_MAP_READ}，{@code map} 必抛
+ * {@code Buffer is not readable}（实测每帧一次、累计 5697 条堆栈）。
+ * 该矩阵是 quad 实际上传的同一份，逐元素精确，vanilla 架构调整免疫。</li>
  * <li><b>一帧自适应预测</b>：离屏驱动点在 GameRenderer.render HEAD（蹭脏的
  * uniform/投影/fog 槽位由 vanilla 后续 setup 自行恢复——驱动点不可后移），
  * 读到的投影/pose 快照滞后一帧。每源保留最近两次采样
  * （{@link #MAIN_PROJ_SNAP}/{@link #MAIN_PROJ_SNAP_PREV}、
- * {@link #POSE_TAU_A}/{@link #POSE_TAU_B}），按
- * {@code t_est = A + (A−B)·g}、{@code g = clamp(|A|/|B|, 0.5, 1.5)} 外推一帧：
- * 急停时 bob 幅度按几何速率衰减，衰减比恰 = |A|/|B| → 预测精确命中本帧值
- * （消除「急停小晃」）；稳态行走 |A|/|B| ≈ 1 退化为线性外推（误差二阶小量）；
- * 增益夹紧防起步/过零过冲；帧戳保证同帧多次采集不参与预测。</li>
- * <li><b>离屏 bob 中和</b>：ctx.render 走原版管线，vanilla 会用同一个玩家的行走
- * 状态把 bobView 再折进离屏投影——与 eyeEff 的补偿叠加成 2×/抵消。
- * {@link #doRenderToTarget} 在离屏渲染期间临时翻转 {@code options.bobView()}
- * （try/finally 恢复），bob 只在 eyeEff 一处生效；
- * {@link #BOB_VIA_OFFSCREEN_NATIVE} 为诊断/适配保留反向模式。</li>
+ * {@link #POSE_TAU_A}/{@link #POSE_TAU_B}），按 {@code t_est = A + (A−B)·g}
+ * 外推一帧，<b>增益按向量夹角分两档</b>：
+ * <ul>
+ * <li>{@code cos∠(A,B) > 0.995}（方向相同 = 相位冻结）→
+ * {@code g = clamp(|A|/|B|, 0.5, 1.5)}。<b>只在急停时成立</b>：walkDist 停增、
+ * φ 不动，bob 幅度按 walkAnimation.speed 几何收敛，|A|/|B| 恰为真实衰减比
+ * → 外推精确命中本帧值。</li>
+ * <li>否则（方向在转 = 稳态行走 / 起步）→ {@code g = 1} 纯线性外推。
+ * bob 向量沿椭圆 {@code (0.5·sinφ, -|cosφ|)·b} 旋转，模长本身在
+ * {@code [0.5b, b]} 之间波动，<b>|A|/|B| 是噪声而不是衰减比</b>；
+ * 旧代码无条件拿它当增益，会让 g 逐帧在 [0.5,1.5] 乱跳、外推量跟着抖
+ * → 开预测反而左右晃。线性外推误差为 {@code |A|·Δφ²}（二阶小量）。</li>
+ * </ul>
+ * <b>外推结果不得反向/爆幅</b>（|out| > 1.5·|A| 视为噪声放大，退回 A）；
+ * 帧戳保证同帧多次采集不参与预测，且同帧重复采集<b>不会污染 A/B 历史</b>。</li>
+ * <li><b>离屏 bob 对齐</b>：采用「虚拟相机用补偿后的 eyeEff + 离屏期间临时关闭
+ * {@code options.bobView()}」。实测该翻转在本环境<b>是生效的</b>（关掉后走路
+ * 门内画面完全不动），因此 FBO 不含 bob、quadVp 也<b>不折入 t_bob</b>——
+ * 两者都是「无 bob」基准，恒等对齐。native 模式
+ * （{@link #BOB_VIA_OFFSCREEN_NATIVE} = true：相机不补偿 + quadVp 折 t_bob）
+ * 在本环境实测为<b>整体平移</b>，说明该假设不成立，仅作对照保留。</li>
  * <li>视差正确性：虚拟相机位置 = mapThroughPortal(effectiveEyePos)，FBO 内容获得
  * <b>正确的视差 bob</b>——贴门对侧内容 bob 幅度 ≈ 门框幅度、深处按 1/(D+z) 衰减、
  * 相对门框反向滑动——与原版玻璃窗逐像素一致，<b>不含任何阻尼/钳制/稳定化</b>。</li>
@@ -110,12 +132,26 @@ import java.util.*;
  * GUI 正交残留帧整帧关补偿。</li>
  * <li><b>源 2 世界位移被二次旋转</b>：M₃ᵀ·τ 已是世界位移，旧代码又叠
  * viewRotationMatrixᵀ → 补偿方向错误且无 warn。</li>
- * <li><b>离屏管线二次折 bob</b>：ctx.render 的原版管线用同一玩家状态再折一次
- * bobView → 补偿被加倍/抵消。修复 = 离屏期间翻转 bobView 选项 + 模式开关兜底。</li>
+ * <li><b>每帧 GPU buffer 实时读导致逐帧跳源</b>：驱动点时序下实时读 == 缓存 A，
+ * 这次 map 本属纯开销；生产环境一旦某帧 map 失败/读到脏值，本帧就落到另一源，
+ * 下一帧又跳回 → 两源数值差形成 30Hz 方波抖动。修复 = 缓存可用时不再实时读，
+ * 并给 map 失败加计数 warn（该路径现已整体删除，见下）。</li>
+ * <li><b>离屏渲染污染 MAIN_POSE</b>：ctx.render 若走同一注入点，MAIN_POSE 与
+ * POSE_TAU_A/B 会被门户相机 pose 覆盖 → 源 2 预测算出垃圾。修复 = 离屏期间
+ * 屏蔽 captureMainPose。</li>
+ * <li><b>预测增益把「模长波动」当成「衰减比」</b>：bob 向量沿椭圆旋转时模长
+ * 本身在 [0.5b, b] 波动，无条件用 {@code |A|/|B|} 当增益会让 g 逐帧乱跳、
+ * 外推量跟着抖 → 开预测后走路反而左右晃（画面像被拉伸着左右动）。
+ * 修复 = 按向量夹角分档：方向相同才算衰减，方向在转就用 g=1 线性外推。</li>
  * <li><b>急停小晃（快照滞后一帧的边界）</b>：稳态行走时一帧滞后只是微小相位差，
  * 急停时 bob 幅度几何衰减 → 一帧衰减量成为可见小晃。修复 = 一帧自适应预测
  * （几何衰减精确命中）。曾考虑把驱动点后移到 LevelRenderer.render HEAD 求零滞后，
  * 因会污染 vanilla 已设好的投影/fog/默认 uniform 槽位而作废。</li>
+ * <li><b>投影源先后两次失效</b>：① 26.3 的 {@code getProjectionMatrixBuffer()}
+ * 返回 {@code GpuBufferSlice} 而非 {@code GpuBuffer}，旧代码 {@code instanceof}
+ * 永远不匹配 → 静默跳源；② 补上 slice 分支后发现该 UBO 无
+ * {@code USAGE_MAP_READ}，map 必抛，每帧一次刷了 5697 条堆栈。
+ * 最终修复 = 放弃 GPU 读，在 {@code renderLevel} 里截获 CPU 侧 {@code Matrix4f}。</li>
  * </ul>
  */
 public final class PortalViewManager {
@@ -134,6 +170,8 @@ public final class PortalViewManager {
         BlockPos anchor;
         Identifier appearanceId;
         Direction facing;
+        /** 本地门是否为外观侧——门洞 bedrock 依赖它，翻转必须触发重建。 */
+        boolean exterior;
         PortalCamera.Framebuffer framebuffer;
         /** 当前门的门洞（当前维度，主 pass quad 用）。 */
         PortalDoorHole.DoorHole hole;
@@ -165,21 +203,15 @@ public final class PortalViewManager {
 
     /** FBO 空闲销毁阈值：连续这么久未上屏就释放显存，再用时重建。 */
     private static final long FBO_IDLE_MS = 2_000L;
-
     /** 每帧实际刷新几个门的 FBO。帧率吃紧第一步降这个数，别动调度结构。 */
     private static final int MAX_ACTIVE_PER_FRAME = 4;
-
     private static final long RENDER_CACHE_IDLE_MS = 60_000L;
 
     private final LinkedHashMap<DoorKey, CacheEntry> cache = new LinkedHashMap<>(16, 0.75f, true);
-
     /** 上屏洞集合指纹——冻结门进出集合不经过门洞刷新，mask 靠它感知变化。 */
     private int lastDisplayedSig;
-
     private final Set<TardisDoorBlockEntity> activeDoors = new HashSet<>();
-
     private volatile boolean invalidateRequested;
-
     private long holeRevision;
 
     /**
@@ -191,55 +223,53 @@ public final class PortalViewManager {
      * 与 vanilla 把 bob 以何种顺序合成进 pose 无关。
      */
     private static final Matrix4f MAIN_POSE = new Matrix4f();
-
     /** 是否抓到过 pose。false = 注入点没跑，bob 补偿落到下一源（不再静默）。 */
     private static boolean poseCaptured;
-
     /**
-     * renderPortalQuad 每帧抓取的、quad 实际上传的投影矩阵快照（含 vanilla 折入的 bob）。
+     * GameRendererMixin 每帧截获的、vanilla 实际上传的 CPU 侧投影矩阵快照
+     * （bobHurt + bobView 已合成完毕）。
      * 布局 = {@code {M[0][0], M[1][1], M[0][3], M[1][3], M[3][3]}}，全部按数学意义取值，
-     * 与 JOML 字段命名约定无关。是 {@link #effectiveEyePos} 的投影缓存源（源 1）；
-     * 源 0 是离屏 pass 开头的实时读（{@link #snapshotLiveProjection}）。
+     * 与 JOML 字段命名约定无关。是 {@link #effectiveEyePos} 的投影缓存源（源 0/1）。
      */
     private static final float[] MAIN_PROJ_SNAP = new float[5];
     private static boolean projectionCaptured;
-
     /** 投影快照历史 B（上一次采集）——与 {@link #MAIN_PROJ_SNAP}（A）构成一帧预测窗口。 */
     private static final float[] MAIN_PROJ_SNAP_PREV = new float[5];
     /** 历史有效深度：0 = 无采集，1 = 仅 A，2 = A+B（配合帧戳判定相邻帧）。 */
     private static int snapHistoryDepth;
     private static long projSnapStamp = -1L, projSnapPrevStamp = -1L;
-
     /** MAIN_POSE 平移列历史：A = 最近一次采集，B = 上一次（源 2 的一帧预测用）。 */
     private static final Vector3f POSE_TAU_A = new Vector3f();
     private static final Vector3f POSE_TAU_B = new Vector3f();
     private static int poseHistoryDepth;
     private static long poseTauStamp = -1L, poseTauPrevStamp = -1L;
-
     /** 帧序号：renderOffscreenPass 每帧自增；采集按此戳判定样本是否相邻帧，同帧多次采集不参与预测。 */
     private static long frameStamp;
+    /** 离屏渲染进行中——屏蔽 captureMainPose / captureMainProjection，避免门户相机 pose/投影污染历史。 */
+    private static boolean renderingOffscreen;
 
     /**
-     * bob 归零模式开关（诊断/适配用）。
-     * <ul>
-     * <li><b>false（默认，目标形态）</b>：虚拟相机用补偿后的 eyeEff，且离屏渲染期间
-     *     临时关闭 vanilla 的 bobView 选项——bob 只在 eyeEff 一处生效。</li>
-     * <li><b>true（诊断/组合 Y）</b>：虚拟相机不补偿（camera.pos），离屏保持 vanilla
-     *     原生 bob，quadVp 折入同一 t_bob 与 FBO 对齐——若此模式完全正确而 false 不正确，
-     *     说明离屏 bob 存在但不受选项门控，需要到 PortalDimRenderContext /
-     *     GameRendererMixin 里中和（把该文件发我）。诊断模式下 FBO 足迹仍按补偿眼位
-     *     计算，贴脸时边缘可能有轻微裁切，属预期。</li>
-     * </ul>
+     * bob 对齐模式：<b>false（当前采用）</b> = 虚拟相机用补偿后的 eyeEff，离屏期间
+     * 临时关闭 vanilla 的 bobView 选项，quadVp 不折 t_bob（两边都是「无 bob」基准）。
+     * <p>true = native 对照方案（相机不补偿 + quadVp 折入 t_bob）。本环境实测为整体平移，
+     * 说明「离屏会再折一次 bob」的假设不成立，故不采用。
      */
     private static final boolean BOB_VIA_OFFSCREEN_NATIVE = false;
-
+    /**
+     * 一帧预测开关。快照滞后一帧，关掉它急停/起步会有一帧衰减量的可见小晃。
+     */
+    private static final boolean BOB_PREDICT = true;
+    /** bob 源 trace：每 16 帧打一条源名与模长。排查完改回 false（编译期常量，false 时分支被折叠，零开销）。 */
+    private static final boolean BOB_TRACE = true;
     /** bob 补偿 warn 去重（消息为有限常量集，仅渲染线程访问）。 */
     private static final Set<String> WARNED_BOB = new HashSet<>();
+    private static void warnOnce(String msg) { if (WARNED_BOB.add(msg)) { StpConfig.warn(msg); } }
 
-    private static void warnOnce(String msg) {
-        if (WARNED_BOB.add(msg)) {
-            StpConfig.warn(msg);
-        }
+    private static long bobTraceCounter;
+    private static void traceBob(String src, Vector3f d) {
+        if (!BOB_TRACE) return;
+        if ((bobTraceCounter++ & 15) != 0) return;
+        StpConfig.warn("portal bob trace: src={} |d|={}", src, d == null ? 0.0f : Mth.sqrt(d.lengthSquared()));
     }
 
     // ---- 每帧复用的 scratch（仅渲染线程访问）----
@@ -255,9 +285,7 @@ public final class PortalViewManager {
     private static final Matrix4f IDENTITY = new Matrix4f();
     private static final double[][] UV_CORNERS = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
 
-    public long holeRevision() {
-        return holeRevision;
-    }
+    public long holeRevision() { return holeRevision; }
 
     public static final RenderPipeline PORTAL_PLANE = RenderPipeline.builder()
             .withLocation("pipeline/portal_plane")
@@ -273,9 +301,7 @@ public final class PortalViewManager {
             .withDepthStencilState(new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, true))
             .build();
 
-    static {
-        RenderPipelines.register(PORTAL_PLANE);
-    }
+    static { RenderPipelines.register(PORTAL_PLANE); }
 
     private PortalViewManager() {}
 
@@ -301,81 +327,73 @@ public final class PortalViewManager {
      * <p>该 pose 是 {@link #effectiveEyePos} 的 bob <b>源 2</b>：由
      * {@link #mainPoseWorldDisp} 按仿射分解恒等式产出世界空间位移（带一帧预测）。
      * 历史轮转供预测：τ_A → τ_B，新平移列 → τ_A。
+     *
+     * <p><b>同帧重复采集不污染历史</b>：只有帧戳前进时才把 τ_A 推入 τ_B，
+     * 否则 A/B 会变成同一帧的两份快照（A−B≈0，预测失效），或被同帧后一次采集覆盖。
+     *
+     * <p><b>离屏渲染期间直接丢弃</b>：ctx.render 走原版管线，若也经过本注入点，
+     * MAIN_POSE / POSE_TAU_A / POSE_TAU_B 会被门户相机 pose 覆盖（τ = −R·portalCamPos，
+     * 模长达千级 → 源 2 每次都被 usableBob 拒绝 → 静默落到下一源）。
      */
     public static void captureMainPose(Matrix4fc pose) {
         if (pose == null) return;
-        if (poseHistoryDepth >= 1) {
+        if (renderingOffscreen) {
+            warnOnce("portal bob: captureMainPose fired during offscreen render (pose source would be polluted)");
+            return;
+        }
+        boolean newFrame = poseTauStamp != frameStamp;
+        if (poseHistoryDepth >= 1 && newFrame) {
             POSE_TAU_B.set(POSE_TAU_A);
             poseTauPrevStamp = poseTauStamp;
         }
         MAIN_POSE.set(pose);
         MAIN_POSE.getTranslation(POSE_TAU_A);
-        poseTauStamp = frameStamp;
+        if (newFrame) poseTauStamp = frameStamp;
         poseHistoryDepth = Math.min(poseHistoryDepth + 1, 2);
         poseCaptured = true;
     }
 
     /**
-     * renderPortalQuad 调：抓主 pass 实际上传的投影矩阵快照（含 vanilla 折入的 bob）。
-     * 供下一帧离屏补偿反解 t_bob——与 quad 用的矩阵严格同源，vanilla 架构调整免疫。
+     * GameRendererMixin 调：抓 vanilla 实际上传的 CPU 侧投影矩阵
+     * （P_base · bobHurt · bobView 已合成完毕，尚未被屏幕空间特效修改）。
+     * 供下一帧离屏补偿反解 t_bob——与 quad 用的矩阵严格同源。
      * 历史轮转供一帧预测：A → B，新值 → A（帧戳判定相邻帧）。
      *
-     * <p>快照只取反解所需的五个数学量 {@code {M[0][0], M[1][1], M[0][3], M[1][3], M[3][3]}}，
-     * 与 JOML 字段命名约定无关：Matrix4fc 路径用 {@code m00()/m11()}（对角元）+
-     * {@code transform((0,0,0,1))}（= 第 4 列）；GpuBuffer 路径按 column-major
-     * 下标 {@code col*4 + row} 直读。其它包装类型在此按需加分支。
+     * <p><b>同帧重复采集不污染历史</b>：只有帧戳前进时才把 A 推入 B。若一帧内
+     * renderLevel 被调用多次（多渲染 pass），旧代码会让 B 变成同帧的快照，
+     * A−B≈0 使预测静默失效、或被后一次采集覆盖成错位样本。
+     *
+     * <p><b>离屏渲染期间直接丢弃</b>：门户 FBO 的投影是视锥投影，不是主投影，
+     * 抓到会把 A/B 污染成视锥矩阵 → 反解出垃圾。
      */
-    public static void captureMainProjection(Object projection) {
-        float[] snap = snapshotProjection(projection);
+    public static void captureMainProjection(Matrix4fc projection) {
+        if (projection == null) return;
+        if (renderingOffscreen) {
+            warnOnce("portal bob: captureMainProjection fired during offscreen render (projection source would be polluted)");
+            return;
+        }
+        float[] snap = snapshotFromMatrix(projection);
         if (snap == null) return;
-        if (snapHistoryDepth >= 1) {
+        boolean newFrame = projSnapStamp != frameStamp;
+        if (snapHistoryDepth >= 1 && newFrame) {
             System.arraycopy(MAIN_PROJ_SNAP, 0, MAIN_PROJ_SNAP_PREV, 0, 5);
             projSnapPrevStamp = projSnapStamp;
         }
         System.arraycopy(snap, 0, MAIN_PROJ_SNAP, 0, 5);
-        projSnapStamp = frameStamp;
+        if (newFrame) projSnapStamp = frameStamp;
         snapHistoryDepth = Math.min(snapHistoryDepth + 1, 2);
         projectionCaptured = true;
-    }
-
-    /** 投影快照分发：Matrix4fc 直取 / GpuBuffer 直读，其它类型返回 null。 */
-    private static float[] snapshotProjection(Object projection) {
-        if (projection instanceof Matrix4fc m) return snapshotFromMatrix(m);
-        if (projection instanceof GpuBuffer buf) return snapshotFromGpuBuffer(buf);
-        return null;
     }
 
     /**
      * 从 Matrix4fc 取反解快照。{@code transform((0,0,0,1))} = 矩阵第 4 列（数学意义
      * 明确），m00()/m11() 是对角元——两者都与 JOML 字段命名约定无关。
+     * 唯一的快照入口：GPU 读路径（slice/buffer 直读）已删除。
      */
     private static float[] snapshotFromMatrix(Matrix4fc p) {
         if (p == null) return null;
-        Vector4f c3 = p.transform(new Vector4f(0f, 0f, 0f, 1f));   // = 第 4 列 (M[0][3], M[1][3], M[2][3], M[3][3])
+        Vector4f c3 = p.transform(new Vector4f(0f, 0f, 0f, 1f)); // = 第 4 列 (M[0][3], M[1][3], M[2][3], M[3][3])
         return new float[]{p.m00(), p.m11(), c3.x, c3.y, c3.w};
-    }
-
-    /**
-     * 从 GPU 投影 buffer 直读反解快照（column-major float32，float 下标 = col*4 + row，
-     * 纯数学布局、与 JOML 字段命名无关）。仅渲染线程、每帧一次、64 字节只读 map。
-     * 参考 quadBuffer.map(false, true)：第二参 = write，故只读为 map(true, false)——
-     * 若 renderpearl 的 map 签名不同，按实际调整。任何失败返回 null。
-     */
-    private static float[] snapshotFromGpuBuffer(GpuBuffer buf) {
-        try (var view = buf.map(true, false)) {
-            var bb = view.data();
-            if (bb == null || bb.remaining() < 64) return null;
-            bb.order(java.nio.ByteOrder.nativeOrder());   // direct buffer 默认 BIG_ENDIAN，防读错
-            int pos = bb.position();
-            float m00 = bb.getFloat(pos);        // [0]  = M[0][0]
-            float m11 = bb.getFloat(pos + 20);   // [5]  = M[1][1]
-            float c3x = bb.getFloat(pos + 48);   // [12] = M[0][3]（第 4 列 x）
-            float c3y = bb.getFloat(pos + 52);   // [13] = M[1][3]（第 4 列 y）
-            float c3w = bb.getFloat(pos + 60);   // [15] = M[3][3]
-            return new float[]{m00, m11, c3x, c3y, c3w};
-        } catch (Throwable t) {
-            return null;
-        }
     }
 
     public void trackActiveDoor(TardisDoorBlockEntity door) {
@@ -385,10 +403,18 @@ public final class PortalViewManager {
     }
 
     public void renderOffscreenPass() {
-        frameStamp++;   // 帧序号：本帧的 captureMainPose/captureMainProjection 采集共享此戳
+        frameStamp++; // 帧序号：本帧的 captureMainPose/captureMainProjection 采集共享此戳
         var mc = Minecraft.getInstance();
         if (mc.level == null) {
-            // 断线/加载屏期间也要转池代际，否则飞行资源压着旧代不释放
+            // 断线/加载屏期间也要转池代际，否则飞行资源压着旧代不释放。
+            // 同时清空门引用与快照状态：否则重连首帧会拿上一个世界的 pose/投影去算补偿。
+            activeDoors.clear();
+            poseCaptured = false;
+            projectionCaptured = false;
+            poseHistoryDepth = 0;
+            snapHistoryDepth = 0;
+            poseTauStamp = -1L; poseTauPrevStamp = -1L;
+            projSnapStamp = -1L; projSnapPrevStamp = -1L;
             PortalDimRenderContext.endFrameAll();
             return;
         }
@@ -396,9 +422,7 @@ public final class PortalViewManager {
             if (invalidateRequested) {
                 invalidateRequested = false;
                 for (CacheEntry e : cache.values()) {
-                    e.hole = null;
-                    e.remoteHole = null;
-                    e.lastQuadUvs = null;
+                    e.hole = null; e.remoteHole = null; e.lastQuadUvs = null;
                 }
                 holeRevision++;
             }
@@ -418,15 +442,11 @@ public final class PortalViewManager {
             cache.entrySet().removeIf(entry -> {
                 DoorKey key = entry.getKey();
                 CacheEntry ce = entry.getValue();
-                if (!mc.level.dimension().equals(key.dimension())) {
-                    return dispose(ce);
-                }
+                if (!mc.level.dimension().equals(key.dimension())) { return dispose(ce); }
                 BlockEntity be = mc.level.getBlockEntity(key.pos());
                 boolean gone = !(be instanceof TardisDoorBlockEntity door) || door.isRemoved() || !door.isOpen();
                 if (gone) return dispose(ce);
-                if (ce.sourceLevel != null && !StpClientState.isPoolLevel(ce.sourceLevel)) {
-                    return dispose(ce);
-                }
+                if (ce.sourceLevel != null && !StpClientState.isPoolLevel(ce.sourceLevel)) { return dispose(ce); }
                 return sweepNow - ce.lastActiveMs > RENDER_CACHE_IDLE_MS && dispose(ce);
             });
             PortalDimRenderContext.retainOnlyLive();
@@ -445,6 +465,10 @@ public final class PortalViewManager {
                 if (!(door.getBlockState().getBlock() instanceof AbstractTardisDoorBlock)) continue;
                 Direction facing = door.getBlockState().getValue(AbstractTardisDoorBlock.FACING);
                 Identifier appearanceId = door.getAppearance();
+                // 对侧门转向 / 本地 exterior 翻转都必须触发重建：
+                // 前者决定视锥朝向与 remoteCorners 的 UV 映射，后者决定两侧门洞的 bedrock。
+                Direction remoteFacing = door.getCounterpartFacing();
+                boolean exterior = door.isExterior();
                 Level doorLevel = door.getLevel();
                 if (doorLevel == null) continue;
                 DoorKey key = new DoorKey(doorLevel.dimension(), door.getBlockPos());
@@ -454,22 +478,21 @@ public final class PortalViewManager {
                     entry.lastActiveMs = System.currentTimeMillis();
                     cache.put(key, entry);
                 }
-                boolean inputChanged = entry.sourceLevel != prepared
-                        || !counterpart.equals(entry.anchor)
-                        || entry.facing != facing
-                        || !Objects.equals(entry.appearanceId, appearanceId)
-                        || !counterpartDim.equals(entry.counterpartDim);
+                boolean inputChanged = entry.sourceLevel != prepared || !counterpart.equals(entry.anchor)
+                        || entry.facing != facing || entry.remoteFacing != remoteFacing || entry.exterior != exterior
+                        || !Objects.equals(entry.appearanceId, appearanceId) || !counterpartDim.equals(entry.counterpartDim);
                 if (inputChanged || entry.hole == null || entry.remoteHole == null) {
                     entry.sourceLevel = prepared;
                     entry.anchor = counterpart;
                     entry.facing = facing;
+                    entry.remoteFacing = remoteFacing;
+                    entry.exterior = exterior;
                     entry.appearanceId = appearanceId;
                     entry.counterpartDim = counterpartDim;
                     TardisAppearance app = TardisAppearanceRegistry.get(appearanceId);
-                    entry.hole = PortalDoorHole.extract(door.getBlockPos(), facing, bedrockOf(app, door.isExterior()));
-                    entry.remoteFacing = door.getCounterpartFacing();
+                    entry.hole = PortalDoorHole.extract(door.getBlockPos(), facing, bedrockOf(app, exterior));
                     entry.remoteHole = PortalDoorHole.extract(
-                            counterpart, entry.remoteFacing, bedrockOf(app, !door.isExterior()));
+                            counterpart, remoteFacing, bedrockOf(app, !exterior));
                     holeRevision++;
                 }
                 if (entry.hole == null || entry.remoteHole == null) continue;
@@ -478,8 +501,9 @@ public final class PortalViewManager {
             }
             StpClientState.setPriorityAnchors(priorityByDim);
             activeDoors.clear();
-            // 注意：effectiveEyePos 必须保持在第一个 ctx.render 之前调用——
-            // 离屏渲染会覆写 RenderSystem 的投影 buffer，之后就不能再读它了
+            // effectiveEyePos 已是纯缓存读取（GPU 读路径删除后不再访问 RenderSystem 投影 buffer）；
+            // 保持「第一个 ctx.render 之前调用」的历史顺序约束——顺序无害，且语义上
+            // 补偿必须先于任何离屏 pass 确定
             Vec3 eyeEff = effectiveEyePos(camera);
             float[][] planes = screenPlanes(camera, eyeEff);
             int winW = Math.max(1, mc.getWindow().getWidth());
@@ -524,9 +548,7 @@ public final class PortalViewManager {
             for (CacheEntry entry : candidates) {
                 List<Vec3> poly = polys.get(entry);
                 if (poly == null) continue;
-                if (toRender.contains(entry)
-                        && (heavyAllowed || entry == nearest)
-                        && (!forcedSparse || entry == nearest)) {
+                if (toRender.contains(entry) && (heavyAllowed || entry == nearest) && (!forcedSparse || entry == nearest)) {
                     if (entry.framebuffer == null) {
                         entry.framebuffer = new PortalCamera.Framebuffer();
                     }
@@ -569,11 +591,7 @@ public final class PortalViewManager {
         float t = (float) Math.tan(Math.toRadians(mc.options.fov().get().floatValue()) * 0.5f) * 1.1f;
         float ta = t * winW / winH;
         float[][] viewPlanes = {
-                { 1, 0, -ta, 0 },
-                { -1, 0, -ta, 0 },
-                { 0, 1, -t, 0 },
-                { 0, -1, -t, 0 },
-                { 0, 0, -1, -0.05f }
+                { 1, 0, -ta, 0 }, { -1, 0, -ta, 0 }, { 0, 1, -t, 0 }, { 0, -1, -t, 0 }, { 0, 0, -1, -0.05f }
         };
         Matrix4f rotT = SCRATCH_ROT_T.set(camera.viewRotationMatrix).transpose();
         Vector3f n = SCRATCH_N;
@@ -581,9 +599,7 @@ public final class PortalViewManager {
         for (int i = 0; i < 5; i++) {
             float[] vp = viewPlanes[i];
             rotT.transformPosition(n.set(vp[0], vp[1], vp[2]));
-            out[i][0] = n.x;
-            out[i][1] = n.y;
-            out[i][2] = n.z;
+            out[i][0] = n.x; out[i][1] = n.y; out[i][2] = n.z;
             out[i][3] = vp[3] - (n.x * (float) eyeEff.x + n.y * (float) eyeEff.y + n.z * (float) eyeEff.z);
         }
         return out;
@@ -657,8 +673,7 @@ public final class PortalViewManager {
         int needH = Math.round((bb[3] - bb[1]) * 0.5f * winH);
         return new int[]{
                 Math.max(1, Math.min(winW, needW)),
-                Math.max(1, Math.min(winH, needH)),
-                needW, needH
+                Math.max(1, Math.min(winH, needH)), needW, needH
         };
     }
 
@@ -666,7 +681,7 @@ public final class PortalViewManager {
         view.transformPosition(v3.set((float) p.x, (float) p.y, (float) p.z));
         // near 后的点不丢弃，视图空间沿 -Z 缩放到 near 平面再投影——丢弃会丢角、FBO 偏小
         if (-v3.z <= 0.05f) {
-            if (-v3.z <= 1.0e-6f) return;   // 在相机平面上或之后：方向无效
+            if (-v3.z <= 1.0e-6f) return; // 在相机平面上或之后：方向无效
             v3.mul(0.05f / -v3.z);
         }
         p4.set(v3.x, v3.y, v3.z, 1f);
@@ -708,9 +723,7 @@ public final class PortalViewManager {
         }
     }
 
-    public void requestInvalidate() {
-        invalidateRequested = true;
-    }
+    public void requestInvalidate() { invalidateRequested = true; }
 
     private boolean doRenderToTarget(CacheEntry entry, CameraRenderState camera, List<Vec3> localPoly, Vec3 eyeEff) {
         if (entry.sourceLevel == null || !StpClientState.isPoolLevel(entry.sourceLevel)) {
@@ -724,13 +737,11 @@ public final class PortalViewManager {
             return false;
         }
         try {
-            // bob 归零模式（见 BOB_VIA_OFFSCREEN_NATIVE）：
-            // false = 虚拟相机用补偿后的 eyeEff；离屏渲染期间临时关闭 vanilla bobView
-            //    选项——ctx.render 走原版管线，vanilla 会用同一个玩家的行走状态（同一帧
-            //    同相位）把 bob 再折进离屏投影，与 eyeEff 的补偿叠加成 2×/抵消，症状与
-            //    「无补偿」完全相同且不触发任何 warn。bob 必须只在 eyeEff 一处生效。
-            // true = 虚拟相机不补偿（camera.pos），离屏保持 vanilla 原生 bob，
-            //    quadVp 折入同一 t_bob 与 FBO 对齐（组合 Y 完整形态）。
+            // bob 对齐模式（见 BOB_VIA_OFFSCREEN_NATIVE）：
+            // false（当前）= 虚拟相机用补偿后的 eyeEff，离屏期间临时关闭 bobView，
+            // quadVp 不折 t_bob——FBO 与 quadVp 都是「无 bob」基准，恒等对齐。
+            // true（对照）= 相机不补偿（camera.pos），离屏保留 vanilla 原生 bob，
+            // quadVp 折入同一 t_bob。本环境实测为整体平移，不采用。
             Vec3 camEye = BOB_VIA_OFFSCREEN_NATIVE ? camera.pos : eyeEff;
             PortalCamera portalCam = new PortalCamera(
                     entry.hole, entry.facing, entry.remoteHole, entry.remoteFacing, camEye);
@@ -748,11 +759,13 @@ public final class PortalViewManager {
             if (!BOB_VIA_OFFSCREEN_NATIVE) {
                 options.bobView().set(false);
             }
+            renderingOffscreen = true;
             boolean ok;
             try {
                 ok = ctx.render(portalCam, frustum, entry.framebuffer.getTarget(),
                         entry.framebuffer.width(), entry.framebuffer.height(), camera);
             } finally {
+                renderingOffscreen = false;
                 if (!BOB_VIA_OFFSCREEN_NATIVE) {
                     options.bobView().set(oldBobView);
                 }
@@ -762,13 +775,12 @@ public final class PortalViewManager {
             }
             entry.quadVp = new Matrix4f(frustum.projectionMatrix);
             if (BOB_VIA_OFFSCREEN_NATIVE) {
-                // 组合 Y：FBO 由 vanilla 原生 bob 渲染，quadVp 折入同一 t_bob 与 FBO 对齐。
+                // 把离屏 vanilla 实际折入的同一个 t_bob 也折进 quadVp：
+                // quadVp = P_frustum · T(t_bob) · V_portal，与离屏上传矩阵逐元素相同。
                 // t_view = R·(camera.pos − eyeEff)——eyeEff 已含一帧预测后的本帧补偿，
                 // 与离屏 vanilla 当帧折入的 bob 同源同帧。
                 Vector3f dispView = SCRATCH_V3.set(
-                        (float) (camera.pos.x - eyeEff.x),
-                        (float) (camera.pos.y - eyeEff.y),
-                        (float) (camera.pos.z - eyeEff.z));
+                        (float) (camera.pos.x - eyeEff.x), (float) (camera.pos.y - eyeEff.y), (float) (camera.pos.z - eyeEff.z));
                 camera.viewRotationMatrix.transformDirection(dispView);
                 entry.quadVp.translate(dispView.x, dispView.y, dispView.z);
             }
@@ -811,56 +823,75 @@ public final class PortalViewManager {
      * 真实眼位 = {@code camera.pos − 世界位移}，世界位移由四级源按可靠性给出，
      * 任一源给出 null / 零 / 超幅一律贯通到下一源，全链路无静默失效点、无硬中止。
      * 源 0/1/2 均带<b>一帧自适应预测</b>（驱动点在 GameRenderer.render HEAD，快照滞后
-     * 一帧；急停时 bob 幅度几何衰减，衰减比恰 = |A|/|B|，预测精确命中本帧值）。
+     * 一帧；增益按向量夹角分档——相位冻结（急停）才用衰减比，相位在转（稳态行走）
+     * 用 g=1 线性外推）。
      * <ol>
-     * <li><b>源 0/1：投影快照</b>——视图空间 t_bob，经
-     *     {@link #viewToWorldDisplacement} 做 Rᵀ 转世界；驱动点时序下实时读 == 缓存 A
-     *     （上帧主投影遗留），从 (A, B) 预测本帧值；</li>
+     * <li><b>源 0/1：CPU 侧投影快照</b>——视图空间 t_bob，经
+     * {@link #viewToWorldDisplacement} 做 Rᵀ 转世界。快照由 GameRendererMixin 在
+     * {@code renderLevel} 的 {@code setProjectionMatrix} 之前截获（CPU 侧 Matrix4f，
+     * 与 quad 实际上传的矩阵同源）。<b>GPU 读路径已删除</b>（GpuBufferSlice 是
+     * {@code USAGE_UNIFORM}，无 {@code USAGE_MAP_READ}，map 必抛，实测 5697 次）——
+     * 缓存不可用时直接贯通到源 2，不做任何实时读；</li>
      * <li><b>源 2：MAIN_POSE 平移列</b>——按仿射分解恒等式
-     *     {@code pose·v = M₃·v + τ} 直接产出<b>世界空间</b>位移 M₃ᵀ·τ，
-     *     <b>不得再叠加 Rᵀ</b>；τ 从 (τ_A, τ_B) 预测本帧值；</li>
-     * <li><b>源 3：legacy 公式</b>——复刻 bobView 的视图空间平移，经 Rᵀ 转世界。</li>
+     * {@code pose·v = M₃·v + τ} 直接产出<b>世界空间</b>位移 M₃ᵀ·τ，
+     * <b>不得再叠加 Rᵀ</b>；τ 从 (τ_A, τ_B) 预测本帧值；</li>
+     * <li><b>源 3：legacy 公式</b>——复刻 bobView 的视图空间平移，经 Rᵀ 转世界。
+     * 注意它读的是 {@code entityRenderState.bob} / {@code backwardsInterpolatedWalkDistance}
+     * 这类<b>采样值</b>，而 vanilla 用的是 {@code lerp(oBob, bob, pt)} 插值值——急停衰减段
+     * 两者差一个步长，这正是「急停往上过度位移」的来源。投影源修好后 legacy 应自动退役。</li>
      * </ol>
+     * 投影源与 pose 源同时有效时做交叉校验（两者本应给出同一个 t_bob，差异过大 = 有一路
+     * 被污染，必须 warn 出来而不是静默选一路）。
      * 门内画面运动 = 逐点重投影几何真值（无任何阻尼/钳制）：贴门内容晃动 ≈ 门框
      * 幅度、深处按 1/(D+z) 视差衰减、相对门框反向滑动——与原版玻璃窗逐像素一致。
      */
     private static Vec3 effectiveEyePos(CameraRenderState camera) {
-        Vector3f worldDisp = null;
-
-        // ---- 源 0/1：投影快照（视图空间）+ 一帧预测 ----
-        // 驱动点在 GameRenderer.render HEAD：实时读 == 上帧主投影 == 缓存 A，两者等价，
-        // 从 (A, B) 外推本帧值；实时读若与缓存不同（未来驱动点改动）则视为更新鲜，直接用。
+        // ---- 源 0/1：CPU 侧投影快照（视图空间）+ 一帧预测 ----
+        // 快照由 GameRendererMixin 在 renderLevel 的 setProjectionMatrix 之前采集，
+        // 驱动点在 GameRenderer.render HEAD，因此读到的是上一帧那份——滞后一帧由预测消去。
+        // GPU 读路径已删除：GpuBufferSlice 是 USAGE_UNIFORM，map 必抛
+        // "Buffer is not readable"（实测 5697 次），不可用。
         float[] baseA = null, baseB = null;
-        float[] live = snapshotLiveProjection();
-        if (live != null && extractBobFromSnap(live) != null) {
-            baseA = live;
-            baseB = (snapHistoryDepth >= 2 && projSnapStamp - projSnapPrevStamp == 1
-                    && snapEquals(live, MAIN_PROJ_SNAP)) ? MAIN_PROJ_SNAP_PREV : null;
-        } else if (projectionCaptured) {
+        if (projectionCaptured) {
             baseA = MAIN_PROJ_SNAP;
             baseB = (snapHistoryDepth >= 2 && projSnapStamp - projSnapPrevStamp == 1) ? MAIN_PROJ_SNAP_PREV : null;
         }
+        Vector3f projDisp = null;
         if (baseA != null) {
             Vector3f t = usableBob(extractBobFromSnap(predictSnap(baseA, baseB)));
             if (t != null) {
-                worldDisp = viewToWorldDisplacement(t, camera);
-            } else {
-                // 实时读 + 缓存都没给出 bob：buffer 里大概率不是含 bob 的主投影
-                // （GUI 正交残留 / 折入结构与假设不符）——落下一源，但不再静默
-                warnOnce("portal bob: projection source yielded no bob, falling back to pose/legacy");
+                projDisp = viewToWorldDisplacement(t, camera);
+            }
+            // 站立时 bob=0 是合法状态，不 warn
+        }
+
+        // ---- 源 2：MAIN_POSE 平移列（世界位移）+ 一帧预测 ----
+        Vector3f poseDisp = poseSourceDisp();
+
+        // ---- 交叉校验：两路同时有效必须给出同一个 t_bob ----
+        if (projDisp != null && poseDisp != null) {
+            float dx = projDisp.x - poseDisp.x;
+            float dy = projDisp.y - poseDisp.y;
+            float dz = projDisp.z - poseDisp.z;
+            float diff2 = dx * dx + dy * dy + dz * dz;
+            float mag2 = Math.max(projDisp.lengthSquared(), poseDisp.lengthSquared());
+            if (diff2 > 0.04f * mag2 + 1.0e-8f) {
+                warnOnce("portal bob: projection/pose sources disagree, |d|=" + Mth.sqrt(diff2)
+                        + " |proj|=" + Mth.sqrt(projDisp.lengthSquared())
+                        + " |pose|=" + Mth.sqrt(poseDisp.lengthSquared()));
             }
         }
-        // ---- 源 2：MAIN_POSE 平移列（世界位移）+ 一帧预测 ----
-        if (worldDisp == null && poseCaptured) {
-            Vector3f tauB = (poseHistoryDepth >= 2 && poseTauStamp - poseTauPrevStamp == 1) ? POSE_TAU_B : null;
-            worldDisp = usableBob(mainPoseWorldDisp(predictVector(POSE_TAU_A, tauB)));
-        }
+        Vector3f worldDisp = projDisp != null ? projDisp : poseDisp;
+        String src = projDisp != null ? "projection" : (poseDisp != null ? "pose" : "none");
+
         // ---- 源 3：legacy 公式（视图空间）→ Rᵀ 转世界 ----
         if (worldDisp == null) {
             Vector3f t = usableBob(legacyBobVector(camera));
-            if (t != null) worldDisp = viewToWorldDisplacement(t, camera);
+            if (t != null) {
+                worldDisp = viewToWorldDisplacement(t, camera);
+                src = "legacy";
+            }
         }
-
         if (worldDisp == null) {
             boolean bobExpected = Minecraft.getInstance().options.bobView().get()
                     && camera.entityRenderState != null && camera.entityRenderState.isPlayer;
@@ -868,21 +899,39 @@ public final class PortalViewManager {
                 // 开着 bobView 却四级源皆空：不是"无需补偿"，是补偿链路断了——不再静默
                 warnOnce("portal bob: bobView is on but no source yielded t_bob, compensation disabled");
             }
+            traceBob("none", null);
             return camera.pos;
         }
+        traceBob(src, worldDisp);
         return new Vec3(camera.pos.x - worldDisp.x, camera.pos.y - worldDisp.y, camera.pos.z - worldDisp.z);
     }
 
+    /** 源 2 独立求值（交叉校验用；不改变源选择顺序）。 */
+    private static Vector3f poseSourceDisp() {
+        if (!poseCaptured) return null;
+        Vector3f tauB = (poseHistoryDepth >= 2 && poseTauStamp - poseTauPrevStamp == 1) ? POSE_TAU_B : null;
+        return usableBob(mainPoseWorldDisp(predictVector(POSE_TAU_A, tauB)));
+    }
+
     /**
-     * 源 0/1 共用：从投影快照 {@code {M[0][0], M[1][1], M[0][3], M[1][3], M[3][3]}} 反解
-     * <b>视图空间</b> t_bob（调用方负责 Rᵀ 转世界）。
+     * 从 CPU 侧投影矩阵反解<b>视图空间</b> t_bob（调用方负责 Rᵀ 转世界）。
      *
      * <p>vanilla 把视图空间 bob 平移右乘折进投影：P_bob = P·T(t_bob) ⇒ 第 4 列 =
      * {@code (M[0][0]·t_x, M[1][1]·t_y, M[2][2]·t_z + M[2][3], −t_z)}，故
      * {@code t_x = M[0][3]/M[0][0]、t_y = M[1][3]/M[1][1]、t_z = −M[3][3]}——
      * 无需知道 fov/near/far，对标准与 reversed-z 透视均成立。
      *
-     * <p>结构校验（不过则返回 null，由调用方贯通到下一源）：
+     * <p>vanilla 的合成顺序是 {@code M = P_base · bobHurt · bobView}，bobView 里除了
+     * 平移还有两个小角度旋转（ZP 3°·b、XP 5°·b）。但：
+     * <ul>
+     * <li>{@code M·(0,0,0,1)ᵀ = P_base·(t,1)ᵀ}——旋转不改变 w=1 且 xyz=0 的向量，
+     * 所以第 4 列仍然精确等于 {@code (m00·tx, m11·ty, m22·tz+m23, p32·tz+p33)}；</li>
+     * <li>{@code M[0][0] = m00·R00}，而 {@code R00 = cos(θz)}，
+     * {@code θz = sin(φ)·b·3°} 最大约 0.3° → cos ≈ 0.999986，误差 1.4e-5，
+     * 远低于浮点噪声，可忽略；</li>
+     * <li>bobView 只平移 x/y，{@code tz = 0}，所以 {@code M[3][3] = p33 ≈ 0}。</li>
+     * </ul>
+     * 结构校验（不过则返回 null，由调用方贯通到下一源）：
      * |M[0][0]|、|M[1][1]| 非退化；|t_z| ≤ 1e-2（bobView 只平移 x/y，M[3][3] 上有值
      * 说明折入结构不符——GUI 正交矩阵 M[3][3]=1 会被这一条拦下）。
      */
@@ -893,7 +942,7 @@ public final class PortalViewManager {
         float tx = s[2] / m00;
         float ty = s[3] / m11;
         float tz = -s[4];
-        if (Mth.abs(tz) > 1.0e-2f) return null;   // z 上有平移 = 非 P·T 折入（GUI 正交等），弃用
+        if (Mth.abs(tz) > 1.0e-2f) return null; // z 上有平移 = 非 P·T 折入（GUI 正交等），弃用
         return new Vector3f(tx, ty, 0.0f);
     }
 
@@ -909,15 +958,6 @@ public final class PortalViewManager {
     private static Vector3f viewToWorldDisplacement(Vector3f tView, CameraRenderState camera) {
         SCRATCH_ROT3.set(camera.viewRotationMatrix).transpose().transform(tView);
         return tView;
-    }
-
-    /**
-     * 源 0：离屏 pass 开头对当前 RenderSystem 投影 buffer 做实时快照。驱动点在
-     * GameRenderer.render HEAD，buffer 要么是上帧主投影遗留（→ 与缓存等价，走预测），
-     * 要么是 GUI 正交残留（→ 被 t_z 校验拦下落缓存源）。
-     */
-    private static float[] snapshotLiveProjection() {
-        return snapshotProjection(RenderSystem.getProjectionMatrixBuffer());
     }
 
     /**
@@ -951,45 +991,67 @@ public final class PortalViewManager {
 
     // ---- 一帧自适应预测 ----
 
-    /** 两份快照是否实质相同（实时读 == 缓存 A 时走历史预测，不同则视为更新鲜直接用）。 */
-    private static boolean snapEquals(float[] a, float[] b) {
-        for (int k = 0; k < 5; k++) {
-            if (Mth.abs(a[k] - b[k]) > 1.0e-3f) return false;
-        }
-        return true;
+    /**
+     * 预测增益：按 A、B 的向量夹角分两档。
+     *
+     * <p>bob 向量是 {@code (0.5·sinφ, -|cosφ|)·b}，行走时 φ 匀速增加，向量沿椭圆旋转，
+     * 模长本身在 {@code [0.5b, b]} 之间波动——所以 <b>|A|/|B| 不是衰减比，是噪声</b>。
+     * 旧代码无条件拿它当增益，g 逐帧在 [0.5,1.5] 乱跳，外推量跟着抖，
+     * 表现为「开预测后走路门内画面左右晃、像被拉伸着动」。
+     *
+     * <p>真正的幅度衰减只发生在<b>相位冻结</b>时（急停：walkDist 停增、φ 不动，
+     * bob 按 walkAnimation.speed 几何收敛）。此时 A、B 方向相同，|A|/|B| 才是
+     * 真实衰减比，外推精确命中本帧值。
+     *
+     * @param cosTheta A、B 的余弦夹角
+     * @param ratio |A|/|B|
+     */
+    private static float predictionGain(float cosTheta, float ratio) {
+        return cosTheta > 0.995f ? Mth.clamp(ratio, 0.5f, 1.5f) : 1.0f;
     }
 
     /**
-     * 投影快照一帧预测：{@code t_est = A + (A − B)·g}，{@code g = clamp(|A|/|B|, 0.5, 1.5)}。
-     * 急停时 vanilla 的 bob 幅度按几何速率衰减（walkAnimation.speed 每 tick 向 0 收敛），
-     * 衰减比 ≈ |A|/|B| → 该增益下预测恰好命中下一帧值，消除「急停小晃」；
-     * 稳态行走时 bob 向量模长恒在 [0.5b, b] 之间不归零，|A|/|B| ≈ 1±0.1 退化为线性外推
-     * （误差二阶小量）。增益夹紧防起步/过零过冲。B 为 null（历史不足/隔帧）时原样返回 A。
+     * 投影快照一帧预测：{@code t_est = A + (A − B)·g}，增益见 {@link #predictionGain}。
+     *
+     * <p>急停时相位冻结、幅度几何衰减，{@code g = |A|/|B|} 使外推精确命中下一帧值
+     * （消除「急停小晃」）；稳态行走时 {@code g = 1} 退化为线性外推，误差 {@code |A|·Δφ²}
+     * 为二阶小量。
+     *
+     * <p><b>外推结果不得反向/爆幅</b>：|out| > 1.5·|A| 视为噪声放大，退回 A。
+     * B 为 null（历史不足/隔帧）时原样返回 A。
      */
     private static float[] predictSnap(float[] a, float[] b) {
-        if (b == null) return a;
-        float la = Mth.sqrt(a[2] * a[2] + a[3] * a[3]);
-        float lb = Mth.sqrt(b[2] * b[2] + b[3] * b[3]);
-        if (lb < 1.0e-6f) return a;
-        float g = Mth.clamp(la / lb, 0.5f, 1.5f);
+        if (!BOB_PREDICT || b == null) return a;
+        float ax = a[2], ay = a[3];
+        float bx = b[2], by = b[3];
+        float la = Mth.sqrt(ax * ax + ay * ay);
+        float lb = Mth.sqrt(bx * bx + by * by);
+        if (la < 1.0e-6f || lb < 1.0e-6f) return a;
+        float cosTheta = (ax * bx + ay * by) / (la * lb);
+        float g = predictionGain(cosTheta, la / lb);
+        float ox = ax + (ax - bx) * g;
+        float oy = ay + (ay - by) * g;
+        if (ox * ox + oy * oy > 2.25f * la * la + 1.0e-8f) return a; // 反向/爆幅保护
         float[] out = new float[5];
         System.arraycopy(a, 0, out, 0, 5);
-        out[2] = a[2] + (a[2] - b[2]) * g;
-        out[3] = a[3] + (a[3] - b[3]) * g;
+        out[2] = ox;
+        out[3] = oy;
         return out;
     }
 
     /** 同 {@link #predictSnap}，作用于 pose 平移列向量。返回新向量，不改动历史静态量。 */
     private static Vector3f predictVector(Vector3f a, Vector3f b) {
-        if (b == null) return new Vector3f(a);
+        if (!BOB_PREDICT || b == null) return new Vector3f(a);
         float la = a.length();
         float lb = b.length();
-        if (lb < 1.0e-6f) return new Vector3f(a);
-        float g = Mth.clamp(la / lb, 0.5f, 1.5f);
-        return new Vector3f(
-                a.x + (a.x - b.x) * g,
-                a.y + (a.y - b.y) * g,
-                a.z + (a.z - b.z) * g);
+        if (la < 1.0e-6f || lb < 1.0e-6f) return new Vector3f(a);
+        float cosTheta = a.dot(b) / (la * lb);
+        float g = predictionGain(cosTheta, la / lb);
+        float ox = a.x + (a.x - b.x) * g;
+        float oy = a.y + (a.y - b.y) * g;
+        float oz = a.z + (a.z - b.z) * g;
+        if (ox * ox + oy * oy + oz * oz > 2.25f * la * la + 1.0e-8f) return new Vector3f(a);
+        return new Vector3f(ox, oy, oz);
     }
 
     public void renderPortalQuad(RenderPass pass) {
@@ -998,8 +1060,9 @@ public final class PortalViewManager {
         var camera = mc.gameRenderer.gameRenderState().levelRenderState.cameraRenderState;
         var projection = RenderSystem.getProjectionMatrixBuffer();
         if (projection != null) {
+            // 不再在此抓快照：GpuBufferSlice 是 USAGE_UNIFORM，map 必抛
+            // "Buffer is not readable"；投影快照改由 GameRendererMixin 在 CPU 侧截获
             pass.setUniform("Projection", projection);
-            captureMainProjection(projection);   // 抓 CPU 副本：下一帧离屏 bob 补偿的缓存源
         }
         // 与地形/门框同一个矩阵：LevelRenderer 地形就是 viewRotationMatrix + 相机相对坐标
         Matrix4f camMat = SCRATCH_CAM_MAT.set(camera.viewRotationMatrix);
@@ -1013,8 +1076,8 @@ public final class PortalViewManager {
             if (entry.framebuffer == null || entry.hole == null || entry.quadVp == null) continue;
             computeQuadUvs(entry, SCRATCH_UV);
             float alpha = quadAlphaOf(entry);
-            if (entry.quadBuffer == null || entry.quadHole != entry.hole
-                    || alpha != entry.lastQuadAlpha || uvsChanged(SCRATCH_UV, entry.lastQuadUvs)) {
+            if (entry.quadBuffer == null || entry.quadHole != entry.hole || alpha != entry.lastQuadAlpha
+                    || uvsChanged(SCRATCH_UV, entry.lastQuadUvs)) {
                 ByteBufferBuilder bb = new ByteBufferBuilder(256);
                 try {
                     BufferBuilder builder = new BufferBuilder(bb, PrimitiveTopology.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
@@ -1063,10 +1126,7 @@ public final class PortalViewManager {
     private static void computeQuadUvs(CacheEntry entry, float[] uv) {
         Matrix4f vp = entry.quadVp;
         Vec3[] remoteCorners = {
-                entry.remoteHole.tr(),
-                entry.remoteHole.tl(),
-                entry.remoteHole.bl(),
-                entry.remoteHole.br()
+                entry.remoteHole.tr(), entry.remoteHole.tl(), entry.remoteHole.bl(), entry.remoteHole.br()
         };
         for (int i = 0; i < 4; i++) {
             Vec3 c = remoteCorners[i];
@@ -1086,9 +1146,7 @@ public final class PortalViewManager {
         return false;
     }
 
-    private static float quadAlphaOf(CacheEntry entry) {
-        return entry.fadeAlpha;
-    }
+    private static float quadAlphaOf(CacheEntry entry) { return entry.fadeAlpha; }
 
     private static void putQuadVertex(BufferBuilder builder, Vec3 worldPos, float u, float v, int color) {
         builder.addVertex((float) worldPos.x, (float) worldPos.y, (float) worldPos.z)

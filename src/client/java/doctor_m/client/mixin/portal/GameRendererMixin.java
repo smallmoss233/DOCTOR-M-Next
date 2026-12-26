@@ -1,5 +1,6 @@
 package doctor_m.client.mixin.portal;
 
+import com.llamalad7.mixinextras.sugar.Local;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import doctor_m.client.tardis.TardisClientCrashState;
 import doctor_m.client.tardis.portal.PortalTarget;
@@ -8,6 +9,7 @@ import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.resources.Identifier;
+import org.joml.Matrix4f;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -18,24 +20,13 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import java.util.List;
 
-/**
- * 门户离屏渲染的两个钩子（输出目标重定向 + 离屏 pass 驱动）
- * + 坠机血红后期注入（往 vanilla 每帧重建的请求列表里塞我们的 post effect）。
- */
 @Mixin(GameRenderer.class)
 public class GameRendererMixin {
 
-    /** 对应 assets/doctor_m/post_effect/tardis_crashed.json。 */
     private static final Identifier TARDIS_CRASHED_POST = Identifier.fromNamespaceAndPath("doctor_m", "tardis_crashed");
 
-    @Shadow
-    @Final
-    private List<Identifier> requestedPostEffects;
+    @Shadow @Final private List<Identifier> requestedPostEffects;
 
-    /**
-     * 门户 pass 期间把主渲染目标换成门户 FBO。
-     * 在 mainRenderTarget() 本体上拦一次即可覆盖 LevelRenderer 内全部调用点（含 lambda 与构造参数）。
-     */
     @Inject(method = "mainRenderTarget", at = @At("HEAD"), cancellable = true)
     private void stp$redirectMainTarget(CallbackInfoReturnable<RenderTarget> cir) {
         RenderTarget target = PortalTarget.current();
@@ -44,16 +35,6 @@ public class GameRendererMixin {
         }
     }
 
-    /**
-     * 门户离屏 pass 驱动点。必须在 vanilla extract 之前跑，pass 蹭脏的 uniform/投影/fog 槽位
-     * 才会被主流程自行恢复；GameRenderer.render 每帧恰好一次，也天然避免了挂
-     * LevelRenderer.render 会产生的自身递归。
-     *
-     * <p>此驱动点读到的投影/pose 快照滞后一帧——由 PortalViewManager 的一帧自适应预测消去
-     * （急停时 bob 幅度的几何衰减被 |A|/|B| 增益精确外推，稳态行走误差二阶小量）。
-     * <b>勿把驱动点后移</b>：vanilla 的投影/fog/默认 uniform setup 完成后再跑离屏，
-     * 会污染主渲染要绑定的槽位，而 restore 清单无法在本侧安全枚举。
-     */
     @Inject(method = "render", at = @At("HEAD"))
     private void stp$renderOffscreenPass(CallbackInfo ci) {
         Minecraft mc = Minecraft.getInstance();
@@ -64,10 +45,34 @@ public class GameRendererMixin {
     }
 
     /**
-     * 坠机血红后期请求。update() 每帧先 clear 再重建 requestedPostEffects，
-     * TAIL 注入天然幂等；人在坏船里就追加 doctor_m:tardis_crashed，
-     * 加载/黑名单/每帧应用全由 vanilla 后期管线驱动（炸了也只进 failedPostEffects 拉黑，不崩游戏）。
+     * 抓 vanilla 实际上传的 CPU 侧投影矩阵（bobHurt + bobView 已合成完毕）。
+     *
+     * <p>注入点 = {@code RenderSystem.setProjectionMatrix} 调用之前。此时局部变量
+     * {@code projectionMatrix} 已完成 {@code P_base · bobHurt · bobView} 的合成，
+     * 且尚未被传送门/恶心的屏幕空间特效修改（那部分与 bob 无关，抓早了反而更准）。
+     *
+     * <p><b>为什么不用 GPU 读</b>：{@code getProjectionMatrixBuffer()} 返回的
+     * {@code GpuBufferSlice} 是 {@code USAGE_UNIFORM}，没有 {@code USAGE_MAP_READ}，
+     * {@code map(true,false)} 必抛 {@code IllegalStateException: Buffer is not readable}
+     * ——实测每帧一次，已刷 5697 条堆栈。CPU 侧截获是唯一可行路径。
+     *
+     * <p>{@code @Local} 按类型匹配：{@code renderLevel} 里只有一个 {@code Matrix4f}
+     * 局部变量（{@code bobStack.last().pose()} 是表达式临时值，不是局部变量），
+     * 所以不需要 ordinal。
      */
+    @Inject(
+            method = "renderLevel()V",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lcom/mojang/blaze3d/systems/RenderSystem;setProjectionMatrix(" +
+                            "Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;" +
+                            "Lcom/mojang/blaze3d/ProjectionType;)V"
+            )
+    )
+    private void stp$captureLevelProjection(CallbackInfo ci, @Local Matrix4f projectionMatrix) {
+        PortalViewManager.captureMainProjection(projectionMatrix);
+    }
+
     @Inject(method = "update(Lnet/minecraft/client/DeltaTracker;)V", at = @At("TAIL"))
     private void stp$addCrashPostEffect(DeltaTracker deltaTracker, CallbackInfo ci) {
         if (TardisClientCrashState.isInCrashedTardis(Minecraft.getInstance())) {

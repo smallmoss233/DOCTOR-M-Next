@@ -66,7 +66,7 @@ import java.util.*;
  * <p><b>一致性约束</b>：mask（{@link #getActiveHoles}）与 quad 必须严格同源于
  * {@code activeThisFrame}——两边各自剔除会出现「洞打了但没画 quad」的黑洞门。
  *
- * <p><b>摇晃补偿契约（2026-12 七次修订）</b>：
+ * <p><b>摇晃补偿契约（2026-12 八次修订）</b>：
  * <ul>
  * <li>vanilla 26.3 把 bobView（视图空间平移 {@code t_bob}）折进投影矩阵后
  * 上传，地形/门框的最终变换是 {@code P_bob · V_main · T(-pos)}。
@@ -75,7 +75,7 @@ import java.util.*;
  * <li>虚拟相机<b>不复刻 bob 公式</b>，t_bob 由 {@link #effectiveEyePos} 按可靠性从
  * 四级源提取，任一源给出 null / 超幅都<b>贯通到下一源</b>（绝不硬中止）；
  * <b>零位移是合法状态</b>（站立时 bob = 0），源给出零 = 本帧无需补偿，
- * <b>不得当作源失效</b>——那是「急停颤抖」的根源（见历史踩坑最后一条）。
+ * <b>不得当作源失效</b>——那是「急停颤抖」的根源（见历史踩坑）。
  * <b>每个源的输出空间不同，转换各自就近完成</b>：源 0/1（投影快照）与源 3（复刻
  * bobView 公式）产出<b>视图空间</b>位移，由 {@link #viewToWorldDisplacement} 做 Rᵀ
  * 转世界；源 2（MAIN_POSE 平移列）按仿射分解恒等式 {@code pose·v = M₃·v + τ}
@@ -113,6 +113,16 @@ import java.util.*;
  * 减速时被 Δφ 扫过，g 逐帧在 1 与衰减比之间切换，本身就是抖动源。
  * <b>外推结果不得反向/爆幅</b>（|out| > 1.5·|A| 视为噪声放大，退回 A）；
  * 帧戳保证同帧多次采集不参与预测，且同帧重复采集<b>不会污染 A/B 历史</b>。</li>
+ * <li><b>主 pass 眼位差重投影</b>：FBO 从拍照帧眼位（{@code vpEye}，含上帧 bob
+ * 补偿）拍，上屏等效眼位却是本帧的——差量 Δ 在贴门内容上呈现为零（UV 与 FBO
+ * 自洽恒对齐），在中深内容上呈现为视差错位 ≈ Δ·z/(D+z)。急停衰减拐点处 Δ 可达
+ * 0.016 格，离门 0.5 格时中深内容单帧跳 ~2% 屏（「急停瞬间颤抖一下」的来源）。
+ * <b>拐点帧是预测的信息盲区</b>——A、B 两帧快照都还是衰减前的值，任何外推都
+ * 预知不了衰减第一步。修法不在预测、在呈现：{@link #renderPortalQuad} 跑在
+ * renderLevel 之后，MAIN_PROJ_SNAP 已是本帧帧戳（零滞后零预测），据此对采样做
+ * 贴门残差极小。Δ 大（冻结帧 camPos 滞后）时按
+ * {@link #REPROJ_FALLOFF_START}~{@link #REPROJ_FALLOFF_END} 渐出：那时平移
+ * 只是把错位从中深搬到贴门，不如保持冻结既有行为。</li>
  * <li><b>离屏 bob 对齐</b>：采用「虚拟相机用补偿后的 eyeEff + 离屏期间临时关闭
  * {@code options.bobView()}」。实测该翻转在本环境<b>是生效的</b>（关掉后走路
  * 门内画面完全不动），因此 FBO 不含 bob、quadVp 也<b>不折入 t_bob</b>——
@@ -146,7 +156,7 @@ import java.util.*;
  * <li><b>预测增益把「模长波动」当成「衰减比」</b>：bob 向量沿椭圆旋转时模长
  * 本身在 [0.5b, b] 波动，无条件用 {@code |A|/|B|} 当增益会让 g 逐帧乱跳、
  * 外推量跟着抖 → 开预测后走路反而左右晃（画面像被拉伸着左右动）。
- * 修复 = 按向量夹角分档：方向相同才算衰减，方向在转就用 g=1 线性外推。</li>
+ * 修复 = 按向量夹角分档 + 平滑过渡。</li>
  * <li><b>急停小晃（快照滞后一帧的边界）</b>：稳态行走时一帧滞后只是微小相位差，
  * 急停时 bob 幅度几何衰减 → 一帧衰减量成为可见小晃。修复 = 一帧自适应预测
  * （几何衰减精确命中）。曾考虑把驱动点后移到 LevelRenderer.render HEAD 求零滞后，
@@ -163,6 +173,14 @@ import java.util.*;
  * 修复三处 = ① 零是合法值，usableBob 只拒超幅；② 投影源一旦建立绝不再回落
  * legacy；③ 预测增益硬阈值改平滑过渡（减速时 Δφ 扫过阈值，g 在 1 与衰减比之间
  * 切换，本身是抖动源）。</li>
+ * <li><b>急停拐点帧的「瞬间颤抖」</b>：离屏驱动点在 render HEAD，快照滞后一帧；
+ * bob 衰减从急停 tick 开始几何收敛，但衰减第一帧时 A、B 快照都还是满值——
+ * <b>任何基于 A、B 的外推在数学上都不可能预知衰减第一步</b>（信息壁垒，
+ * 非调参可解），拐点 1~2 帧的错位在离门近时被 1/(D+z) 放大成单帧 ~2% 屏的跳变，
+ * 之后预测进入衰减段精确命中、抖动平息（=「抖一下又停下来」的全部特征：
+ * 急停触发、瞬间单次、离门近才剧烈、开关预测都抖）。
+ * 修复 = 接受「照片必然滞后一帧」，把修正点挪到主 pass（renderPortalQuad 跑在
+ * renderLevel 之后，快照零滞后）：眼位差重投影，见摇晃补偿契约。</li>
  * </ul>
  */
 public final class PortalViewManager {
@@ -198,6 +216,8 @@ public final class PortalViewManager {
         float[] lastQuadUvs;
         /** FBO 视锥投影 × 虚拟相机视图（quad 贴回 UV 用）。冻结门沿用上帧值，与上帧 FBO 自洽。 */
         Matrix4f quadVp;
+        /** 拍照帧的本地等效眼位（doRenderToTarget 时的 camEye）——主 pass 眼位差重投影的基准。 */
+        Vector3f vpEye;
         /** 本帧淡入透明度快照（quad 与 mask 共用）。 */
         float fadeAlpha = 1.0f;
         /** 本帧是否上屏——mask 与 quad 的唯一事实来源，两边不得各自剔除。 */
@@ -267,9 +287,11 @@ public final class PortalViewManager {
      */
     private static final boolean BOB_VIA_OFFSCREEN_NATIVE = false;
     /**
-     * 一帧预测开关。快照滞后一帧，关掉它急停/起步会有一帧衰减量的可见小晃。
+     * 一帧预测开关：负责让「拍照眼位」（离屏 pass）逼近本帧 bob——快照滞后一帧，
+     * 关掉它 FBO 内容视差带一帧残差（急停/起步衰减段可见）。拐点帧的呈现残差由
+     * 主 pass 眼位差重投影兜（两者分工：预测修照片，重投影修看照片的方式）。
      */
-    private static final boolean  BOB_PREDICT = false;
+    private static final boolean BOB_PREDICT = true;
     /** bob 源 trace：每 16 帧打一条源名与模长。排查完改回 false（编译期常量，false 时分支被折叠，零开销）。 */
     private static final boolean BOB_TRACE = true;
     /** bob 补偿 warn 去重（消息为有限常量集，仅渲染线程访问）。 */
@@ -283,6 +305,16 @@ public final class PortalViewManager {
         StpConfig.warn("portal bob trace: src={} |d|={}", src, d == null ? 0.0f : Mth.sqrt(d.lengthSquared()));
     }
 
+    // ---- 主 pass 眼位差重投影 ----
+    /**
+     * 眼位差修正的渐出区间：Δ ≤ START 全额修正，START~END 线性渐出，> END 不修。
+     * 渐出而不是硬阈值——Δ 在阈值附近徘徊时修正的开关跳变本身是新抖动源。
+     * 大 Δ（冻结帧 camPos 滞后 0.4+ 格）时平移只是把错位从中深搬到贴门，
+     * 不如保持冻结既有行为。
+     */
+    private static final double REPROJ_FALLOFF_START = 0.2;
+    private static final double REPROJ_FALLOFF_END = 0.4;
+
     // ---- 每帧复用的 scratch（仅渲染线程访问）----
     private static final Vector3f SCRATCH_V3 = new Vector3f();
     private static final Vector4f SCRATCH_P4 = new Vector4f();
@@ -291,6 +323,8 @@ public final class PortalViewManager {
     private static final Matrix3f SCRATCH_ROT3 = new Matrix3f();
     private static final Vector3f SCRATCH_N = new Vector3f();
     private static final Matrix4f SCRATCH_CAM_MAT = new Matrix4f();
+    private static final Vector3f SCRATCH_EYE = new Vector3f();
+    private static final Matrix4f SCRATCH_SAMPLE_VP = new Matrix4f();
     private static final Vector4f QUAD_COLOR = new Vector4f(1, 1, 1, 1);
     private static final Vector3f ZERO_LIGHT = new Vector3f();
     private static final Matrix4f IDENTITY = new Matrix4f();
@@ -375,7 +409,7 @@ public final class PortalViewManager {
      * A−B≈0 使预测静默失效、或被后一次采集覆盖成错位样本。
      *
      * <p><b>离屏渲染期间直接丢弃</b>：门户 FBO 的投影是视锥投影，不是主投影，
-     * 把到会把 A/B 污染成视锥矩阵 → 反解出垃圾。
+     * 抓到会把 A/B 污染成视锥矩阵 → 反解出垃圾。
      */
     public static void captureMainProjection(Matrix4fc projection) {
         if (projection == null) return;
@@ -716,6 +750,7 @@ public final class PortalViewManager {
         entry.quadBuffer = null;
         entry.lastQuadUvs = null;
         entry.quadVp = null;
+        entry.vpEye = null;
         if (entry.framebuffer != null) {
             entry.framebuffer.destroy();
             entry.framebuffer = null;
@@ -785,6 +820,8 @@ public final class PortalViewManager {
                 return false;
             }
             entry.quadVp = new Matrix4f(frustum.projectionMatrix);
+            // ★ 拍照帧眼位——主 pass 眼位差重投影的基准（必须与 quadVp 同帧同源）
+            entry.vpEye = new Vector3f((float) camEye.x, (float) camEye.y, (float) camEye.z);
             if (BOB_VIA_OFFSCREEN_NATIVE) {
                 // 把离屏 vanilla 实际折入的同一个 t_bob 也折进 quadVp：
                 // quadVp = P_frustum · T(t_bob) · V_portal，与离屏上传矩阵逐元素相同。
@@ -922,6 +959,62 @@ public final class PortalViewManager {
         }
         traceBob(src, worldDisp);
         return new Vec3(camera.pos.x - worldDisp.x, camera.pos.y - worldDisp.y, camera.pos.z - worldDisp.z);
+    }
+
+    /**
+     * 主 pass 版眼位 bob：captureMainProjection 在 renderLevel 内写入、早于
+     * renderPortalQuad，MAIN_PROJ_SNAP 就是本帧帧戳——零滞后，不预测不插值，
+     * 与门框用的是同一份矩阵。
+     */
+    private static Vector3f currentWorldDisp(CameraRenderState camera) {
+        if (!projectionCaptured || projSnapStamp != frameStamp) return null; // 首帧/快照未同步：不修
+        Vector3f t = extractBobFromSnap(MAIN_PROJ_SNAP);
+        if (t == null) return null;
+        return viewToWorldDisplacement(t, camera);
+    }
+
+    /**
+     * ★ 主 pass 眼位差重投影（照片重取景）：FBO 从 vpEye（拍照帧眼位，含上帧 bob
+     * 补偿）拍，上屏等效眼位却是本帧的（camera.pos − 本帧 bob）。差量 Δ 使照片
+     * 取景与上屏眼位错位——贴门内容靠 UV/FBO 自洽恒对齐，深处内容呈现为
+     * 视差错位 ≈ f·Δ/D（急停衰减拐点处 Δ≈0.016 格，离门 0.5 格时深处单帧跳
+     * ~2% 屏，即「急停瞬间颤抖一下」；拐点帧 A、B 快照都还是衰减前的值，
+     * 任何外推都预知不了衰减第一步——预测救不了这一帧，只能在这修呈现）。
+     *
+     * <p>修法 = 全额平移重取景：{@code quadVp.translate(n) = P·R·T(n−E_p) = V(E_p−n)}，
+     * 语义是「假装照片从 E_p−n 拍」。重取景给每像素的位移是 f·(−n)/w_pixel——
+     * <b>逐深度自动按各自视差移动</b>，与真实眼位差 f·Δ_r/w 形式完全相同，
+     * 故 n = −Δ_r 全额即全深度对齐，<b>无需也不能做深度锚定缩放</b>
+     * （曾按「单照片只对一个深度」的错误前提乘 k=D/(D+z*)≈0.077，
+     * 把修正量砍到 7.7% 等于没修——重取景不是「贴图整体平移」）。
+     *
+     * <p>Δ 大时按 FALLOFF 区间渐出：高阶项失效区——遮挡关系变化、照片边缘
+     * 以外没有内容（全额重取景会拉丝），所以冻结多帧的大滞后保持原行为。
+     *
+     * <p>若实测跳动不减反增（约加倍）= 符号反了，把 translate 三分量取反。
+     */
+    private static Matrix4f reprojectionSampleVp(CacheEntry entry, CameraRenderState camera) {
+        if (entry.vpEye == null) return entry.quadVp;
+        Vector3f bobNow = currentWorldDisp(camera);
+        if (bobNow == null) return entry.quadVp;
+        SCRATCH_EYE.set(
+                (float) camera.pos.x - bobNow.x, (float) camera.pos.y - bobNow.y, (float) camera.pos.z - bobNow.z);
+        float dx = SCRATCH_EYE.x - entry.vpEye.x;
+        float dy = SCRATCH_EYE.y - entry.vpEye.y;
+        float dz = SCRATCH_EYE.z - entry.vpEye.z;
+        double deltaLen = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (deltaLen < 1.0e-5 || deltaLen > REPROJ_FALLOFF_END) return entry.quadVp;
+        // 渐出权重：硬阈值本身是抖动源（Δ 在阈值附近徘徊时修正开关会跳变）
+        double fade = deltaLen <= REPROJ_FALLOFF_START ? 1.0
+                : 1.0 - (deltaLen - REPROJ_FALLOFF_START) / (REPROJ_FALLOFF_END - REPROJ_FALLOFF_START);
+        // 刚体差分：portal 点映射对差分 = 纯旋转（数值差分，复用现成点映射）
+        Vec3 p0 = PortalCamera.mapThroughPortal(entry.hole, entry.facing, entry.remoteHole, entry.remoteFacing, Vec3.ZERO);
+        Vec3 p1 = PortalCamera.mapThroughPortal(entry.hole, entry.facing, entry.remoteHole, entry.remoteFacing,
+                new Vec3(dx, dy, dz));
+        double rx = p1.x - p0.x, ry = p1.y - p0.y, rz = p1.z - p0.z;
+        // ★ 全额 −Δ_r（不缩放）：重取景逐深度自动正确
+        return SCRATCH_SAMPLE_VP.set(entry.quadVp)
+                .translate((float) (-rx * fade), (float) (-ry * fade), (float) (-rz * fade));
     }
 
     /** 源 2 独立求值（交叉校验用；不改变源选择顺序）。 */
@@ -1101,7 +1194,8 @@ public final class PortalViewManager {
         for (CacheEntry entry : cache.values()) {
             if (!entry.activeThisFrame) continue;
             if (entry.framebuffer == null || entry.hole == null || entry.quadVp == null) continue;
-            computeQuadUvs(entry, SCRATCH_UV);
+            Matrix4f sampleVp = reprojectionSampleVp(entry, camera); // ★ 眼位差重投影
+            computeQuadUvs(entry, sampleVp, SCRATCH_UV);
             float alpha = quadAlphaOf(entry);
             if (entry.quadBuffer == null || entry.quadHole != entry.hole || alpha != entry.lastQuadAlpha
                     || uvsChanged(SCRATCH_UV, entry.lastQuadUvs)) {
@@ -1149,16 +1243,15 @@ public final class PortalViewManager {
         }
     }
 
-    /** 把对侧门洞四角经 quadVp 变换到 UV，写入 8-float scratch（[i*2]=u, [i*2+1]=v） */
-    private static void computeQuadUvs(CacheEntry entry, float[] uv) {
-        Matrix4f vp = entry.quadVp;
+    /** 把对侧门洞四角经 sampleVp 变换到 UV，写入 8-float scratch（[i*2]=u, [i*2+1]=v） */
+    private static void computeQuadUvs(CacheEntry entry, Matrix4f sampleVp, float[] uv) {
         Vec3[] remoteCorners = {
                 entry.remoteHole.tr(), entry.remoteHole.tl(), entry.remoteHole.bl(), entry.remoteHole.br()
         };
         for (int i = 0; i < 4; i++) {
             Vec3 c = remoteCorners[i];
             SCRATCH_V3.set((float) c.x, (float) c.y, (float) c.z);
-            vp.transformProject(SCRATCH_V3);
+            sampleVp.transformProject(SCRATCH_V3);
             uv[i * 2] = SCRATCH_V3.x * 0.5f + 0.5f;
             uv[i * 2 + 1] = SCRATCH_V3.y * 0.5f + 0.5f;
         }

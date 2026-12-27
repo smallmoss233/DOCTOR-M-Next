@@ -11,3 +11,21 @@ pluginManagement {
 
 // Should match your modid
 rootProject.name = 'doctor_m'
+
+//MossLib目录存在 → 组合构建替换 Maven 依赖；不存在 → 自动走 Maven
+def candidates = ['../mosslib', '../mosslib-26.3']
+def mosslibDir = providers.gradleProperty('mosslib.path')
+        .map { file(it) }
+        .getOrElse(candidates.find { file(it).isDirectory() }?.with { file(it) })
+
+def useLocalMosslib = providers.gradleProperty('mosslib.local')
+        .map { it.toBoolean() }
+        .getOrElse(mosslibDir != null)
+
+if (useLocalMosslib && mosslibDir != null) {
+    includeBuild(mosslibDir) {
+        dependencySubstitution {
+            substitute(module('io.github.smallmoss233:mosslib')).using(project(':'))
+        }
+    }
+}

@@ -14,7 +14,7 @@
   "interior": {
     "type": "bedrock",
     "geometry":  "doctor_m:bedrockmodel/exterior/tt_capsule/tt_capsule_interior.geo",
-    "animation": "doctor_m:bedrockmodel/animation/tt_capsule/tt_capsule_interior.animation",
+    "animation": "doctor_m:bedrockmodel/animation/tt_capsule/tt_capsule.animation",
     "texture":   "doctor_m:block/tardis/tt_capsule",
     "open":      "animation.classic.door_open",
     "close":     "animation.classic.door_close",

@@ -1,77 +1,87 @@
 plugins {
-	id 'net.fabricmc.fabric-loom' version "${loom_version}"
-	id 'maven-publish'
+    id 'net.fabricmc.fabric-loom' version "${loom_version}"
+    id 'maven-publish'
 }
 
-base {
-    archivesName = "doctor_m-next"
-}
+base { archivesName = "doctor_m-next" }
 
-fabricApi {
-    configureDataGeneration {
-        client = true
-    }
-}
+fabricApi { configureDataGeneration { client = true } }
 
 repositories {
     maven { url = "https://smallmoss233.github.io/maven" }
 }
 
 loom {
-	splitEnvironmentSourceSets()
-
-	mods {
-		"doctor_m" {
-			sourceSet sourceSets.main
-			sourceSet sourceSets.client
-		}
-	}
+    splitEnvironmentSourceSets()
+    mods {
+        "doctor_m" {
+            sourceSet sourceSets.main
+            sourceSet sourceSets.client
+        }
+    }
 }
 
-dependencies {
-	minecraft "com.mojang:minecraft:${project.minecraft_version}"
-	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+//MossLib 组合构建
+def mosslibBuild = gradle.includedBuilds.find {
+    it.name == 'mosslib' || it.name == 'mosslib-26.3'
+}
+def mosslibLocal = mosslibBuild != null
 
-	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
-    //MossLib
+dependencies {
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+    implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+    implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+
+    // MossLib
     implementation "io.github.smallmoss233:mosslib:${project.mosslib_version}"
+    if (mosslibLocal) {
+        clientImplementation files(
+                "../mosslib-26.3/build/classes/java/client",
+                "../mosslib-26.3/build/resources/client",
+                "../mosslib-26.3/build/resources/main"
+        )
+    }
+
+}
+
+if (mosslibLocal) {
+    tasks.matching { it.name == 'clientCompileJava' }.configureEach {
+        dependsOn(mosslibBuild.task(':clientClasses'), mosslibBuild.task(':processResources'))
+    }
 }
 
 processResources {
-	def version = project.version
-	inputs.property "version", version
-
-	filesMatching("fabric.mod.json") {
-		expand "version": version
-	}
+    def version = project.version
+    inputs.property "version", version
+    filesMatching("fabric.mod.json") {
+        expand "version": version
+    }
 }
 
 tasks.withType(JavaCompile).configureEach {
-	it.options.release = 25
+    it.options.release = 25
 }
 
 java {
-	withSourcesJar()
-
-	sourceCompatibility = JavaVersion.VERSION_25
-	targetCompatibility = JavaVersion.VERSION_25
+    withSourcesJar()
+    sourceCompatibility = JavaVersion.VERSION_25
+    targetCompatibility = JavaVersion.VERSION_25
 }
 
 jar {
-	def projectName = project.name
-	inputs.property "projectName", projectName
-
-	from("LICENSE") {
-		rename { "${it}_$projectName"}
-	}
+    def projectName = project.name
+    inputs.property "projectName", projectName
+    from("LICENSE") {
+        rename { "${it}_$projectName" }
+    }
 }
-publishing {
-	publications {
-		create("mavenJava", MavenPublication) {
-			from components.java
-		}
-	}
 
-	repositories {
-	}
+publishing {
+    publications {
+        create("mavenJava", MavenPublication) {
+            from components.java
+        }
+    }
+    repositories {
+    }
 }

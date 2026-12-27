@@ -100,8 +100,11 @@ public final class ConsoleControlHandler {
             TardisManager.setControlTier(server, data, typeId, newTier);
         }
 
-        // 6. 无变化 → 不播动画不触发
-        if (newTier == oldTier) return;
+        // 6. 无变化：只调 onClick（如单档"电脑"按钮），不播动画、不写档位表
+        if (newTier == oldTier) {
+            behavior.onClick(player, entity, be, data);
+            return;
+        }
 
         // 7. 写全局档位 + 广播到该 TARDIS 内所有同类型控件实体
         //    （每个实体按自己的外观配置刷新 DATA_TIER / target_time，驱动动画）

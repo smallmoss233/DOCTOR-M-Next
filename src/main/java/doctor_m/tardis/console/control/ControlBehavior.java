@@ -59,6 +59,21 @@ public interface ControlBehavior {
     }
 
     /**
+     * 点击交互时调用。<b>只在服务端调用。</b>
+     *
+     * <p>默认空实现：绝大多数控件只靠挡位变化（{@link #onTierChanged}）驱动业务，
+     * 不需要额外的点击回调。无档位变化的控件（如单档"电脑"按钮）可覆写本方法，
+     * 在 {@code ConsoleControlHandler} 检测到挡位未变时被调用。
+     *
+     * @param player  操作者
+     * @param entity  被点击的控件实体
+     * @param console 所属控制台方块实体（可读 appearanceId / tardisId）
+     * @param data    该控件所属的 TARDIS
+     */
+    default void onClick(ServerPlayer player, ConsoleControlEntity entity,
+                         doctor_m.block.entity.TardisConsoleBlockEntity console, TardisData data) {}
+
+    /**
      * 目标档位夹取钩子：在 handler 算出新档位之后、写档位表之前，把目标档位
      * 夹回本控件此刻允许的范围。<b>只在服务端调用。</b>
      *

@@ -32,6 +32,11 @@
       "type": "stabilizer",
       "tiers": 2,
       "animation": "animation.console.stabilizer"
+    },
+    "RWF": {
+      "type": "rwf",
+      "tiers": 1,
+      "animation": "animation.console.rwf"
     }
   }
 }

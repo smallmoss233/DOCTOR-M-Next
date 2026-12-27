@@ -373,7 +373,7 @@ public final class RwfManager {
         entity.autopilotEscapeCount = 0;
         entity.autopilotHoist = 0;
         ensureAutopilotThrottle(server, TardisManager.get(server, entity.doctor_m$tardisId()));
-        player.sendOverlayMessage(Component.translatable("doctor_m.rwf.autopilot_started", x, z, targetY));
+        player.sendOverlayMessage(Component.translatable("message.doctor_m.rwf.autopilot.started", x, z, targetY));
     }
 
     /**
@@ -408,7 +408,7 @@ public final class RwfManager {
             if (canSolidify(entity)) {
                 entity.getEntityData().set(RwfTardisEntity.DATA_PHASING, false);
             } else if (player != null) {
-                player.sendSystemMessage(Component.translatable("doctor_m.rwf.autopilot_phase_kept").withStyle(ChatFormatting.YELLOW));
+                player.sendSystemMessage(Component.translatable("message.doctor_m.rwf.autopilot.phase_kept").withStyle(ChatFormatting.YELLOW));
             }
         }
         if (player != null) player.sendOverlayMessage(Component.translatable(reasonKey));
@@ -438,7 +438,7 @@ public final class RwfManager {
                 next.putInt("y", targetY);
                 t[1] = targetY; // 调用方后续的到达判断 / 前瞻 / 自动档都用新目标
                 if (rider != null) {
-                    rider.sendOverlayMessage(Component.translatable("doctor_m.rwf.autopilot_retarget", targetY));
+                    rider.sendOverlayMessage(Component.translatable("message.doctor_m.rwf.autopilot.retarget", targetY));
                 }
             }
         }
@@ -484,7 +484,7 @@ public final class RwfManager {
                 entity.getEntityData().set(RwfTardisEntity.DATA_PHASING, false);
                 entity.phaseByAutopilot = false;
                 entity.autopilotPhaseNeed = AUTOPILOT_PHASE_MIN_TRAVEL; // 还原默认
-                if (rider != null) rider.sendOverlayMessage(Component.translatable("doctor_m.rwf.autopilot_phase_done"));
+                if (rider != null) rider.sendOverlayMessage(Component.translatable("message.doctor_m.rwf.autopilot.phase_done"));
             }
         }
 
@@ -503,7 +503,7 @@ public final class RwfManager {
                 int[] esc = scanExit(entity, level, t[0] + 0.5, t[2] + 0.5);
                 if (esc != null) {
                     writeEscape(entity, t, esc);
-                    if (rider != null) rider.sendOverlayMessage(Component.translatable("doctor_m.rwf.autopilot_escape"));
+                    if (rider != null) rider.sendOverlayMessage(Component.translatable("message.doctor_m.rwf.autopilot.escape"));
                 } else {
                     phaseForAutopilot(entity, rider);
                 }
@@ -544,7 +544,7 @@ public final class RwfManager {
                 entity.autopilotHoist = WATER_HOIST;
                 writeAutopilotTag(entity, t, null, entity.autopilotHoist);
                 if (rider != null) rider.sendOverlayMessage(
-                        Component.translatable("doctor_m.rwf.autopilot_hoist").withStyle(ChatFormatting.AQUA));
+                        Component.translatable("message.doctor_m.rwf.autopilot.hoist").withStyle(ChatFormatting.AQUA));
             }
             return; // 抬升优先，别同时又绕又穿
         }
@@ -588,7 +588,7 @@ public final class RwfManager {
         if (esc != null) {
             writeEscape(entity, t, esc);
             if (rider != null) rider.sendOverlayMessage(
-                    Component.translatable("doctor_m.rwf.autopilot_dodge").withStyle(ChatFormatting.AQUA));
+                    Component.translatable("message.doctor_m.rwf.autopilot.dodge").withStyle(ChatFormatting.AQUA));
         } else {
             // 没出口可绕 → 只能穿
             phaseForAutopilot(entity, rider, hitDist + THICK_WALL_RUN + 8.0);
@@ -753,7 +753,7 @@ public final class RwfManager {
         entity.autopilotPhaseNeed = Math.max(AUTOPILOT_PHASE_MIN_TRAVEL, need);
         entity.autopilotClearTicks = 0;
         if (rider != null) rider.sendOverlayMessage(
-                Component.translatable("doctor_m.rwf.autopilot_phase").withStyle(ChatFormatting.AQUA));
+                Component.translatable("message.doctor_m.rwf.autopilot.phase").withStyle(ChatFormatting.AQUA));
     }
 
     // ================================================================
@@ -764,15 +764,15 @@ public final class RwfManager {
     public static void togglePhasing(RwfTardisEntity entity, ServerPlayer player) {
         if (entity.isPhasing()) {
             if (!canSolidify(entity)) {
-                player.sendOverlayMessage(Component.translatable("doctor_m.rwf.phase_blocked").withStyle(ChatFormatting.RED));
+                player.sendOverlayMessage(Component.translatable("message.doctor_m.rwf.phase_blocked").withStyle(ChatFormatting.RED));
                 return;
             }
             entity.phaseByAutopilot = false;
             entity.getEntityData().set(RwfTardisEntity.DATA_PHASING, false);
-            player.sendOverlayMessage(Component.translatable("doctor_m.rwf.phase_off"));
+            player.sendOverlayMessage(Component.translatable("message.doctor_m.rwf.phase_off"));
         } else {
             entity.getEntityData().set(RwfTardisEntity.DATA_PHASING, true);
-            player.sendOverlayMessage(Component.translatable("doctor_m.rwf.phase_on").withStyle(ChatFormatting.AQUA));
+            player.sendOverlayMessage(Component.translatable("message.doctor_m.rwf.phase_on").withStyle(ChatFormatting.AQUA));
         }
     }
 

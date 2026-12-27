@@ -48,6 +48,9 @@ public final class DMNetwork {
     /** 客户端 → 服务端：设置巡航目的地，开始自动巡航。 */
     public static final CustomPacketPayload.Type<SetAutopilotPayload> SET_AUTOPILOT = REG.c2s("set_autopilot", SetAutopilotPayload.CODEC);
 
+    /** 服务端 → 客户端：打开控制台主页面（外观 / 内饰 / 自动巡航）。 */
+    public static final CustomPacketPayload.Type<OpenControlScreenPayload> OPEN_CONTROL_SCREEN = REG.s2c("open_control_screen", OpenControlScreenPayload.CODEC);
+
     /** 服务端 → 客户端：打开目的地 UI。 */
     public static final CustomPacketPayload.Type<OpenAutopilotScreenPayload> OPEN_AUTOPILOT_SCREEN = REG.s2c("open_autopilot_screen", OpenAutopilotScreenPayload.CODEC);
 
@@ -133,10 +136,10 @@ public final class DMNetwork {
         int before = data.throttle();
         int after = RwfManager.adjustThrottle(server, data, p.delta());
         if (after != before) {
-            player.sendOverlayMessage(Component.translatable("doctor_m.rwf.throttle_tier", after));
+            player.sendOverlayMessage(Component.translatable("message.doctor_m.rwf.throttle_tier", after));
         } else if (p.delta() > 0 && RwfManager.isStabilizerCapped(data)) {
             // 想加档被稳定器拦下 → 封顶提示（杆推到头不提示，那是物理上限）
-            player.sendOverlayMessage(Component.translatable("doctor_m.rwf.throttle_capped", after));
+            player.sendOverlayMessage(Component.translatable("message.doctor_m.rwf.throttle_capped", after));
         }
     }
 
@@ -162,7 +165,7 @@ public final class DMNetwork {
         int before = data.handbrake();
         int after = RwfManager.adjustHandbrake(server, data, p.delta());
         if (after != before) {
-            player.sendOverlayMessage(Component.translatable("doctor_m.rwf.handbrake_tier", after, 1 << (3 - after)));
+            player.sendOverlayMessage(Component.translatable("message.doctor_m.rwf.handbrake_tier", after, 1 << (3 - after)));
         } else if (p.delta() < 0 && RwfManager.isHandbrakeLocked(data)) {
             player.sendOverlayMessage(Component.translatable("message.doctor_m.stabilizer.handbrake_locked")
                     .withStyle(ChatFormatting.GOLD));
@@ -185,7 +188,7 @@ public final class DMNetwork {
         if (server == null) return;
         if (!(player.getVehicle() instanceof RwfTardisEntity entity)) return; // UI 开着的时候下了坐骑
         if (player.level() instanceof ServerLevel sl && !sl.getWorldBorder().isWithinBounds(p.x(), p.z())) {
-            player.sendSystemMessage(Component.translatable("doctor_m.rwf.autopilot_out_of_border").withStyle(ChatFormatting.RED));
+            player.sendSystemMessage(Component.translatable("message.doctor_m.rwf.autopilot.out_of_border").withStyle(ChatFormatting.RED));
             return;
         }
         RwfManager.beginAutopilot(server, entity, player, p.x(), p.z());

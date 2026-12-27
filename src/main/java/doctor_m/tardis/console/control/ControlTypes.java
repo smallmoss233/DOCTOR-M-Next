@@ -87,6 +87,16 @@ public final class ControlTypes {
     public static final ControlType MODE = register(
             new ControlType("mode", 3, 0.6f, TierMode.CYCLE));
 
+    /** 控制台电脑：单档按钮，点击打开控制台主页面（外观 / 内饰 / 自动巡航）。 */
+    public static final ControlType COMPUTER = register(
+            new ControlType("computer", 1, 0.2f, TierMode.CLAMP)
+                    .behavior(new ComputerBehavior()));
+
+    /** 控制台 RWF：单档按钮，点击进入/退出真实世界飞行（骑乘中回舱，不在骑乘则强制降落）。 */
+    public static final ControlType RWF = register(
+            new ControlType("rwf", 1, 0.2f, TierMode.CLAMP)
+                    .behavior(new RwfBehavior()));
+
     // =========================================================
     //                        注册 / 查询
     // =========================================================

@@ -60,7 +60,7 @@ public final class TardisInteriorManager {
         ServerLevel level = TardisManager.getInteriorLevel(server, data);
         if (level != null) {
             for (ServerPlayer p : level.players()) {
-                p.sendSystemMessage(Component.translatable("doctor_m.tardis.interior.changing")
+                p.sendSystemMessage(Component.translatable("message.doctor_m.tardis.interior.changing")
                         .withStyle(ChatFormatting.GOLD));
             }
             if (!level.players().isEmpty()) {
@@ -186,7 +186,7 @@ public final class TardisInteriorManager {
         ServerPlayer owner = data.owner() == null ? null
                 : server.getPlayerList().getPlayer(data.owner());
         if (owner != null) {
-            owner.sendSystemMessage(Component.translatable("doctor_m.tardis.interior.completed")
+            owner.sendSystemMessage(Component.translatable("message.doctor_m.tardis.interior.completed")
                     .withStyle(ChatFormatting.GOLD));
         }
     }

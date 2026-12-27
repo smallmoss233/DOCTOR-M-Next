@@ -1,31 +1,27 @@
 package doctor_m.client.network;
 
-import doctor_m.client.gui.AutopilotScreen;
-import doctor_m.client.gui.TardisAppearanceScreen;
-import doctor_m.client.gui.TardisInteriorScreen;
+import doctor_m.client.gui.TardisControlScreen;
 import doctor_m.network.*;
 import mosslib.api.ClientHandlers;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.Minecraft;
 
 public final class DMClientNetwork {
-
     private DMClientNetwork() {}
 
     public static void register() {
-        // 外观 UI
+        // 外观 UI（只带外观数据 → 直达外观页，返回即关屏）
         ClientHandlers.handle(DMNetwork.OPEN_APPEARANCE_SCREEN, payload -> {
             Minecraft mc = Minecraft.getInstance();
             if (mc.player == null) return;
-            mc.gui.setScreen(new TardisAppearanceScreen(
-                    mc.player, payload.tardisId(), payload.appearanceId()));
+            mc.gui.setScreen(TardisControlScreen.forAppearance(payload.tardisId(), payload.appearanceId()));
         });
 
         // 内饰 UI
         ClientHandlers.handle(DMNetwork.OPEN_INTERIOR_SCREEN, payload -> {
             Minecraft mc = Minecraft.getInstance();
             if (mc.player == null) return;
-            mc.gui.setScreen(new TardisInteriorScreen(
+            mc.gui.setScreen(TardisControlScreen.forInterior(
                     payload.tardisId(), payload.currentInterior(), payload.availableInteriors()));
         });
 
@@ -33,7 +29,16 @@ public final class DMClientNetwork {
         ClientHandlers.handle(DMNetwork.OPEN_AUTOPILOT_SCREEN, payload -> {
             Minecraft mc = Minecraft.getInstance();
             if (mc.player == null) return;
-            mc.gui.setScreen(new AutopilotScreen(payload.x(), payload.z()));
+            mc.gui.setScreen(TardisControlScreen.forAutopilot(payload.x(), payload.z()));
+        });
+
+        // 控制台主页 UI（电脑控件点击 → 服务端发下 tardisId / 外观 / 内饰列表 / 坐标）
+        ClientHandlers.handle(DMNetwork.OPEN_CONTROL_SCREEN, payload -> {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc.player == null) return;
+            mc.gui.setScreen(TardisControlScreen.forControl(
+                    payload.tardisId(), payload.appearanceId(),
+                    payload.availableInteriors(), payload.x(), payload.z()));
         });
     }
 

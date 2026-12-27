@@ -2,6 +2,7 @@ package doctor_m.item;
 
 import doctor_m.block.AbstractTardisDoorBlock;
 import doctor_m.register.DMBlocks;
+import doctor_m.register.DMSounds;
 import doctor_m.tardis.TardisManager;
 import doctor_m.tardis.data.TardisData;
 import net.minecraft.core.BlockPos;
@@ -9,7 +10,6 @@ import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.item.Item;
@@ -82,8 +82,8 @@ public class TardisSpawnerItem extends Item {
             TardisManager.syncDoorAppearance(server, data);
         }
 
-        // 4) 音效
-        level.playSound(null, target, SoundEvents.ENDERMAN_TELEPORT,
+        // 4) 音效：塔迪斯落地（坠落）音效，替代原版末影人传送音
+        level.playSound(null, target, DMSounds.FALL,
                 SoundSource.BLOCKS, 1.0f, 0.8f);
 
         // 5) 消耗物品

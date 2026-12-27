@@ -39,6 +39,6 @@
 		"java": ">=25",
 		"fabric-api": "*",
 
-        "mosslib": ">=1.0.0"
+        "mosslib": ">=1.0.1"
     }
 }

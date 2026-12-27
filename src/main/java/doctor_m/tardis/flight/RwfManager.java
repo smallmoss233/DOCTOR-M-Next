@@ -460,7 +460,7 @@ public final class RwfManager {
 
         // 到达：水平 ≤10 且（高度差 ≤8 或 已踩到地面——踩到了就别攥着方向盘不还）
         if (distH < AUTOPILOT_ARRIVE_RADIUS && (dy <= AUTOPILOT_ARRIVE_DY || grounded)) {
-            cancelAutopilot(entity, rider, "doctor_m.rwf.autopilot_arrived");
+            cancelAutopilot(entity, rider, "message.doctor_m.rwf.autopilot.arrived");
             return;
         }
 

@@ -1,6 +1,7 @@
 package doctor_m.client.tardis.portal;
 
 import doctor_m.tardis.stp.StpConfig;
+
 import java.lang.management.ManagementFactory;
 
 /**
@@ -21,25 +22,29 @@ public final class CommitGate {
 
     private CommitGate() {}
 
-    // 进闸地板（MB）：传送帧瞬时需求约 300–600MB，1GB 留一倍余量
-    public static long floorMb = 1024;
+    // 进闸地板（MB）：传送帧瞬时需求约 300–600MB，512 留一倍余量。
+    // 1024 在页面文件小的机器上常态贴地，闸门形同虚设还刷屏——
+    // 地板是最后防线，不是常态工作点。
+    public static long floorMb = 512;
     // 滞回带宽（MB）：防阈值附近每帧抖动
     public static long hysteresisMb = 512;
     // 最长静帧（ms）：等不到回血就强制放行一帧
     public static long maxDeferMs = 2000;
     // 采样间隔（ms）
     private static final long SAMPLE_INTERVAL_MS = 250;
+    // tripped/timeout 日志节流（ms）：持续干旱下 2s 一条会把真日志淹掉
+    private static final long LOG_INTERVAL_MS = 30_000;
 
     private static final com.sun.management.OperatingSystemMXBean OS =
             (com.sun.management.OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
-    private static final boolean IS_WINDOWS =
-            System.getProperty("os.name", "").toLowerCase().contains("win");
+    private static final boolean IS_WINDOWS = System.getProperty("os.name", "").toLowerCase().contains("win");
 
     /** 缓存的可用 commit（字节）；Long.MAX_VALUE = 未知 → fail-open 放行 */
     private static long availBytes = Long.MAX_VALUE;
     private static long lastSampleMs = 0L;
     private static long deferStartMs = -1;
-    private static boolean tripLogged;
+    private static long lastTripLogMs = -1;
+    private static long lastTimeoutLogMs = -1;
     /** 超时强推帧闩锁：仅强推那一帧为 true，下帧 beginFrame 复位 */
     private static boolean forcedLatch;
 
@@ -52,25 +57,24 @@ public final class CommitGate {
             availBytes = sampleAvailableCommitBytes();
         }
         long availMb = availBytes == Long.MAX_VALUE ? Long.MAX_VALUE : availBytes >> 20;
-
         if (deferStartMs < 0) {
             if (availMb < floorMb) {
                 deferStartMs = now;
-                if (!tripLogged) {
-                    tripLogged = true;
+                if (now - lastTripLogMs >= LOG_INTERVAL_MS) {
+                    lastTripLogMs = now;
                     StpConfig.warn("[commit gate] tripped: available {}MB < floor {}MB — deferring portal work", availMb, floorMb);
                 }
             }
         } else if (availMb >= floorMb + hysteresisMb) {
             deferStartMs = -1;
-            tripLogged = false;
             StpConfig.info("[commit gate] released: {}MB available", availMb);
         } else if (now - deferStartMs >= maxDeferMs) {
             deferStartMs = -1;
-            tripLogged = false;
             forcedLatch = true;
-            StpConfig.warn("[commit gate] timeout after {}ms at {}MB — forcing one frame. 若随后崩溃：池子是被其它进程吃干的，不是本 mod",
-                    maxDeferMs, availMb);
+            if (now - lastTimeoutLogMs >= LOG_INTERVAL_MS) {
+                lastTimeoutLogMs = now;
+                StpConfig.warn("[commit gate] timeout after {}ms at {}MB — forcing one frame. 若随后崩溃：池子是被其它进程吃干的，不是本 mod", maxDeferMs, availMb);
+            }
             // 放行只管本帧；持续干旱下退化为每 maxDeferMs 强推一帧的脉冲模式
         }
     }
@@ -87,9 +91,10 @@ public final class CommitGate {
     /** 断线/离开世界时调（和 releaseAll 同一处）：状态归零，别带着 defer 计时进新世界。 */
     public static void reset() {
         deferStartMs = -1;
-        tripLogged = false;
         forcedLatch = false;
         lastSampleMs = 0L; // 下帧强制重采样
+        lastTripLogMs = -1; // 新世界立即可见首条 tripped，别被旧节流窗口压住
+        lastTimeoutLogMs = -1;
     }
 
     /**

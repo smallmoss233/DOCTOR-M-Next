@@ -25,8 +25,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * 双框灰区（增量 24 / 存在 32），gone 带 3 拍滞回。
  *
  * <p>暖机票据：FORCED（/forceload 同款 = 实体 tick 档）+ 半径下限
- * max(档位, {@link #MIN_TICK_RADIUS})。FORCED 无超时 → 加票幂等、释放全靠
- * reconcile；档位变更显式收旧票；add/remove 必须同半径。
+ * max(档位, {@link #MIN_TICK_RADIUS})。FORCED 无超时 → 加票幂等；释放三路：
+ * 整维度不再扫描、档位变更、锚点对账（当前锚点集之外的旧票当场释放——
+ * RWF 每 5 tick 换锚，不释放就是沿航迹永久钉死）；add/remove 必须同半径。
  *
  * <p>26.3 战斗可见性约定：挥击用 {@code getCurrentSwing()} → SwingDescription
  * 实例身份比对（每次重新挥都新建 record，实例换人 = 新挥击沿，连点重挥也能抓到）；
@@ -49,7 +50,11 @@ public final class StpDeltaStream {
     private static final double PRESENCE_RADIUS = 32.0;
     private static final float POS_EPSILON = 0.015625f;
     private static final float ROT_EPSILON = 0.5f;
-    private static final int MIN_TICK_RADIUS = 4;
+    /**
+     * 半径下限。1：静态档位（世界 4 / 内饰 2）不受影响，内饰侧 FORCED 面
+     * 顺带从 81 块降到 25 块（presence 32 格完全盖住）；飞行档位 1 → 3×3。
+     */
+    private static final int MIN_TICK_RADIUS = 1;
     /** gone 滞回拍数。 */
     private static final int GONE_GRACE_SCANS = 3;
     private static final int EMPTY_RELEASE_STREAK = 3;
@@ -58,10 +63,8 @@ public final class StpDeltaStream {
     /** 冻结持续期间的重复告警间隔（600 拍 = 60s）。 */
     private static final int IDLE_REWARN_SCANS = 600;
     private static final TicketType WARMUP = TicketType.FORCED;
-
     /** 服务端状态沿检测位：HURT/DEAD。SWING 走 SwingDescription 实例比对。 */
     private static final byte EVENT_BITS = (byte) (StpPackets.StpEntityDeltaS2C.FLAG_HURT | StpPackets.StpEntityDeltaS2C.FLAG_DEAD);
-
     /** 重复异常告警节流间隔：崩溃/扫描失败持续期间 5s 一条，防报错刷屏。 */
     private static final long CRASH_WARN_INTERVAL_MS = 5_000L;
 
@@ -71,7 +74,6 @@ public final class StpDeltaStream {
     private static final Map<UUID, Set<ResourceKey<Level>>> SCANNED = new HashMap<>();
     /** 每个「玩家 × 维度」流的空闲计数与上一拍在场实体 tickCount 之和。 */
     private static final Map<UUID, Map<ResourceKey<Level>, Idle>> IDLE = new HashMap<>();
-
     private static int clock;
     private static boolean registered;
     private static int emptyStreak;
@@ -101,7 +103,6 @@ public final class StpDeltaStream {
     private static void pump(MinecraftServer server) {
         LAST.keySet().removeIf(id -> !StpShadowSync.isTracked(id));
         IDLE.keySet().removeIf(id -> !StpShadowSync.isTracked(id));
-
         Set<UUID> tracked = StpShadowSync.trackedPlayers();
         SCANNED.clear();
         if (tracked.isEmpty()) {
@@ -111,7 +112,6 @@ public final class StpDeltaStream {
             return;
         }
         emptyStreak = 0;
-
         for (UUID playerId : tracked) {
             ServerPlayer player = server.getPlayerList().getPlayer(playerId);
             if (player == null) continue;
@@ -144,12 +144,10 @@ public final class StpDeltaStream {
         UUID playerId = player.getUUID();
         ResourceKey<Level> dim = level.dimension();
         SCANNED.computeIfAbsent(playerId, k -> new HashSet<>()).add(dim);
-
         // 暖机票据先行（门控之前）
         int rawTier = StpChunkPump.tierOf(playerId, dim);
         if (rawTier < 0) rawTier = warmupRadius(dim);
         int ticketRadius = Math.max(rawTier, MIN_TICK_RADIUS);
-
         Map<ResourceKey<Level>, Integer> radii = TICKET_RADIUS.computeIfAbsent(playerId, k -> new HashMap<>());
         Integer prevRadius = radii.get(dim);
         if (prevRadius != null && prevRadius != ticketRadius) {
@@ -168,16 +166,30 @@ public final class StpDeltaStream {
                 level.getChunkSource().addTicketWithRadius(WARMUP, ticketPos, ticketRadius);
             }
         }
+        // 锚点对账：不在当前锚点集里的旧票当场释放。RWF 每 5 tick 换锚，
+        // 每锚钉 (2r+1)² 块——不释放就是沿航迹永久钉死（commit 耗尽主体）。
+        Set<ChunkPos> keep = new HashSet<>(opps.size() * 2);
+        for (StpShadowSync.Opposite opp : opps) {
+            keep.add(new ChunkPos(opp.anchor().getX() >> 4, opp.anchor().getZ() >> 4));
+        }
+        for (Iterator<ChunkPos> tit = tickets.iterator(); tit.hasNext(); ) {
+            ChunkPos old = tit.next();
+            if (keep.contains(old)) continue;
+            releaseTicket(level, old, ticketRadius);
+            tit.remove();
+        }
+        // 飞行中跳过实体扫描：presence 25 块的同步 getChunk 是加载源 + 主线程负载，
+        // 且飞行中没人在看门内实体。当前锚点票保留——SCANNED 已在方法开头登记，
+        // reconcileTickets 不会误收。
+        if (StpManager.isInMotion(playerId)) return;
 
         Map<UUID, Tracked> last = LAST
                 .computeIfAbsent(playerId, k -> new HashMap<>())
                 .computeIfAbsent(dim, k -> new HashMap<>());
         if (last.isEmpty() && StpChunkPump.pending(playerId, dim) > 0) return;
-
         Set<UUID> present = new HashSet<>();
         List<StpPackets.StpEntityDeltaS2C.Entry> entries = new ArrayList<>();
-        long tickSum = 0L;   // 在场实体 tickCount 之和，静止实体也计：判据看 tick 不看位移
-
+        long tickSum = 0L; // 在场实体 tickCount 之和，静止实体也计：判据看 tick 不看位移
         for (StpShadowSync.Opposite opp : opps) {
             BlockPos center = opp.anchor();
             int r = (int) PRESENCE_RADIUS;
@@ -189,27 +201,20 @@ public final class StpDeltaStream {
             double bx = center.getX() + 0.5, bz = center.getZ() + 0.5;
             AABB deltaBox = new AABB(bx - DELTA_RADIUS, level.getMinY(), bz - DELTA_RADIUS, bx + DELTA_RADIUS, level.getMaxY(), bz + DELTA_RADIUS);
             AABB presenceBox = new AABB(bx - PRESENCE_RADIUS, level.getMinY(), bz - PRESENCE_RADIUS, bx + PRESENCE_RADIUS, level.getMaxY(), bz + PRESENCE_RADIUS);
-
             for (Entity e : level.getEntities((Entity) null, presenceBox)) {
                 // 过滤用 isRemoved()：isAlive() 带 health>0 条件，濒死实体会被当缺席收尸
                 if (e.isSpectator() || e.isRemoved() || e.isPassenger()) continue;
                 present.add(e.getUUID());
                 tickSum += e.tickCount;
                 if (!e.getBoundingBox().intersects(deltaBox)) continue;
-
                 float[] snap = snapshotOf(e);
                 byte state = stateFlagsOf(e);
                 LivingEntity.SwingDescription swing = e instanceof LivingEntity le ? le.getCurrentSwing() : null;
                 Tracked prev = last.get(e.getUUID());
                 byte prevState = prev == null ? 0 : prev.stateFlags();
                 boolean swingEdge = swing != null && (prev == null || prev.swing() != swing);
-
                 // 发射 = 新实体 / 位移朝向变化 / HURT·DEAD 上升沿 / 挥击沿
-                boolean emit = prev == null
-                        || moved(prev.snap(), snap)
-                        || (state & ~prevState & EVENT_BITS) != 0
-                        || swingEdge;
-
+                boolean emit = prev == null || moved(prev.snap(), snap) || (state & ~prevState & EVENT_BITS) != 0 || swingEdge;
                 if (emit) {
                     // 事件位只在发生沿上带，红闪/挥拳时长由客户端 tick 递减
                     byte flags = (byte) (state & StpPackets.StpEntityDeltaS2C.FLAG_SPRINT);
@@ -224,7 +229,6 @@ public final class StpDeltaStream {
                 }
             }
         }
-
         List<UUID> gone = new ArrayList<>();
         for (Iterator<Map.Entry<UUID, Tracked>> it = last.entrySet().iterator(); it.hasNext(); ) {
             Map.Entry<UUID, Tracked> en = it.next();
@@ -237,22 +241,17 @@ public final class StpDeltaStream {
                 en.setValue(new Tracked(en.getValue().snap(), n, en.getValue().stateFlags(), en.getValue().swing()));
             }
         }
-
         if (!entries.isEmpty() || !gone.isEmpty()) {
             ServerPlayNetworking.send(player, new StpPackets.StpEntityDeltaS2C(dim.identifier(), entries, gone));
         }
-
         // 冻结判据：在场实体的 tickCount 之和不变 = 对侧区块没在 tick。
         // 位移/事件不算数：画框、盔甲架、静站生物本来就不动，那不是冻结。
         Map<ResourceKey<Level>, Idle> idleMap = IDLE.computeIfAbsent(playerId, k -> new HashMap<>());
         Idle prev = idleMap.get(dim);
         boolean ticking = prev != null && prev.tickSum() != tickSum;
-        int idle = (ticking || !entries.isEmpty() || !gone.isEmpty() || present.isEmpty())
-                ? 0
-                : (prev == null ? 0 : prev.scans()) + 1;
+        int idle = (ticking || !entries.isEmpty() || !gone.isEmpty() || present.isEmpty()) ? 0 : (prev == null ? 0 : prev.scans()) + 1;
         idleMap.put(dim, new Idle(idle, tickSum));
-        if (idle == IDLE_ALARM_SCANS
-                || (idle > IDLE_ALARM_SCANS && (idle - IDLE_ALARM_SCANS) % IDLE_REWARN_SCANS == 0)) {
+        if (idle == IDLE_ALARM_SCANS || (idle > IDLE_ALARM_SCANS && (idle - IDLE_ALARM_SCANS) % IDLE_REWARN_SCANS == 0)) {
             // 报错点：present>0 但 15s 内一个实体的 tickCount 都没前进——暖机票没生效的实证
             StpConfig.warn("frozen-stream alarm: {} — {} present, none ticking for {}s; ticketRadius={} (tier={}) tickets={}",
                     dim.identifier(), present.size(), idle * PUMP_INTERVAL_TICKS / 20, ticketRadius, rawTier, tickets.size());
@@ -346,7 +345,6 @@ public final class StpDeltaStream {
 
     private static StpPackets.StpEntityDeltaS2C.Entry toEntry(Entity e, float[] s, byte flags) {
         return new StpPackets.StpEntityDeltaS2C.Entry(
-                e.getUUID(), s[0], s[1], s[2], s[3], s[4], s[5],
-                (byte) e.getPose().ordinal(), flags);
+                e.getUUID(), s[0], s[1], s[2], s[3], s[4], s[5], (byte) e.getPose().ordinal(), flags);
     }
 }

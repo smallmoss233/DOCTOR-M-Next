@@ -24,6 +24,7 @@ import java.util.UUID;
  * mosslib 只管"动态维度"这个机制，TARDIS 长什么样在这里说了算。
  */
 public final class TardisDimensions {
+
     private TardisDimensions() {}
 
     /**
@@ -45,15 +46,20 @@ public final class TardisDimensions {
                 // 复用现成逆解析：查 namespace + "tardis/" 前缀，比手写版严
                 UUID id = TardisManager.tardisIdFromDimension(key);
                 if (id == null) return false;
-                // ===== 本轮改动：关门保活（第四臂）=====
+                // 玩家身处的维度绝不卸载——玩家在里面开 RWF 时最怕这个
+                if (server.getPlayerList().getPlayers().stream()
+                        .anyMatch(pl -> pl.level().dimension().equals(key))) return true;
+                // 关门保活：门后有人看着（对侧跟踪集）就不许闲置卸载
                 if (StpShadowSync.isDimensionWatched(key)) return true;
                 TardisData data = TardisManager.get(server, id);
                 return data != null && (data.state().isFlightPhase() || data.isInteriorChanging());
             });
 
-    /** 供 mod init 显式调用：触发本类静态初始化。
+    /**
+     * 供 mod init 显式调用：触发本类静态初始化。
      * MANAGER 的构造器自注册 SERVER_STARTED / END_SERVER_TICK，
-     * 不能依赖「恰好有人先摸到本类」。 */
+     * 不能依赖「恰好有人先摸到本类」。
+     */
     public static void init() {}
 
     /** 从 UUID 派生维度 ID。 */
@@ -64,7 +70,7 @@ public final class TardisDimensions {
         return Identifier.fromNamespaceAndPath("doctor_m", "tardis/" + id);
     }
 
-    /** TARDIS 维度模板：原 buildStem 原样搬过来，只是终于住在了正确的包里。 */
+    /** TARDIS 维度模板：平面世界 + TARDIS 群系。 */
     private static LevelStem buildStem(MinecraftServer server) {
         var registries = server.registryAccess();
         Holder<DimensionType> dimType = registries
@@ -74,7 +80,9 @@ public final class TardisDimensions {
                 .lookupOrThrow(Registries.BIOME)
                 .getOrThrow(TARDIS_BIOME);
         FlatLevelGeneratorSettings settings = new FlatLevelGeneratorSettings(
-                Optional.empty(), tardisBiome, List.of()
+                Optional.empty(),
+                tardisBiome,
+                List.of()
         );
         return new LevelStem(dimType, new FlatLevelSource(settings));
     }

@@ -48,14 +48,18 @@ import java.util.concurrent.ConcurrentHashMap;
  * {@link #sendPrepare}。
  */
 public final class StpManager {
+
     private static final Logger LOGGER = LoggerFactory.getLogger("doctor_m/STP");
+
     private StpManager() {}
 
     // 区块编码缓存
+
     // 编码一个区块（方块序列化 + 光照包构造）是 STP 最贵的操作。按 (维度, 坐标)
     // 缓存：多玩家共享一份编码；≤TTL 的陈旧对预载快照可接受。
     private record ChunkCacheKey(ResourceKey<Level> dim, ChunkPos pos) {}
     private record CachedChunk(byte[] data, long atMs) {}
+
     private static final Map<ChunkCacheKey, CachedChunk> CHUNK_CACHE = new ConcurrentHashMap<>();
 
     /** TTL 必须大于增量重灌周期 6s（40t×3）：否则每轮重灌必然全量 miss，缓存形同虚设。
@@ -69,6 +73,7 @@ public final class StpManager {
     private static final int CHUNK_CACHE_MAX = 1024;
 
     // 实体快照
+
     /** 实体快照收集半径（格）。与门户烘焙半径 16 对齐；y 全高度收集
      * （调用点只有 x/z，实体 NBT 小，不值得分层裁剪）。
      * 注意：16 格 ⊂ 远档 2 区块（32×32），实体快照永远落在最低档范围内，
@@ -76,6 +81,7 @@ public final class StpManager {
     private static final double ENTITY_SNAPSHOT_RADIUS = 16;
 
     // 进 TARDIS
+
     /**
      * 玩家在外门附近时调用：登记影世界跟踪 + 发 prepare + 排内饰区块 + 请求实体快照。
      *
@@ -91,12 +97,14 @@ public final class StpManager {
         if (TardisManager.get(server, data.id()) == null) return;
         UUID playerId = player.getUUID();
         if (!StpServerState.addPreloaded(playerId, data.id())) return;
+
         // 影世界：登记持续同步（周期 prepare/区块/实体重推），使门后内饰活起来。
         // 多门：每台 TARDIS 一条跟踪条目，互不覆盖。
         StpShadowSync.trackTardis(playerId, data.id(), data.interiorPos());
         ResourceKey<Level> key = ResourceKey.create(
                 Registries.DIMENSION, TardisDimensions.dimensionIdFor(data.id()));
         ServerLevel level = TardisDimensions.MANAGER.getOrCreate(server, key);
+
         sendPrepare(server, player, data.id(), key, false, StpConfig.TARDIS_PRELOAD_RADIUS);
         if (level != null && data.interiorPos() != null) {
             BlockPos interior = data.interiorPos();
@@ -111,6 +119,8 @@ public final class StpManager {
         StpServerState.removePreloaded(player.getUUID(), data.id());
         StpShadowSync.untrackTardis(player.getUUID(), data.id());
         LAST_WORLD_REQUEST.remove(player.getUUID()); // 释放即重置运动闸门，下次接近按首见处理
+        MOTION_PLAYERS.remove(player.getUUID());
+        LAST_SNAPSHOT_MS.remove(player.getUUID());
         ResourceKey<Level> dimKey = ResourceKey.create(
                 Registries.DIMENSION, TardisDimensions.dimensionIdFor(data.id()));
         StpChunkPump.clear(player.getUUID(), dimKey);
@@ -124,6 +134,7 @@ public final class StpManager {
     }
 
     // 实体快照泵：END_SERVER_TICK
+
     /** 快照时钟：每 server tick +1，dueTick 的基准。 */
     private static int snapshotClock = 0;
 
@@ -140,7 +151,7 @@ public final class StpManager {
         snapshotClock++;
         if (PENDING_SNAPSHOTS.isEmpty()) return;
         // 暖机预算是「全服每 tick」不是「每条每 tick」：多门同时触发时
-        // 旧逻辑叠成 N×4 次同步 getChunk/tick——首接近最强尖峰源。
+        // 叠成 N×4 次同步 getChunk/tick——首接近最强尖峰源。
         int warmupBudget = PendingSnapshot.WARMUP_TOTAL_PER_TICK;
         for (Iterator<PendingSnapshot> it = PENDING_SNAPSHOTS.iterator(); it.hasNext(); ) {
             PendingSnapshot p = it.next();
@@ -176,30 +187,67 @@ public final class StpManager {
     }
 
     // 出 TARDIS
+
     // ---- 主世界预载的运动闸门 ----
-    /** 巡航中补流节流：动中最多每 2s 换一次中心。 */
+
+    /** 巡航中补流节流：上次换心 2s 内又换心 = 在飞，只补小圈。 */
     private static final long MOTION_RESEND_MS = 2_000L;
-    /** 巡航中补流半径（区块）：3×3，门后不至于全黑即可。 */
+
+    /**
+     * 巡航中补流半径（区块）。保持 1（3×3）：飞行中中心每 5 tick 换一次，
+     * 泵每 tick 只发 4 块/流，3×3 约 2~3 tick 铺满刚好跟上换心节奏；
+     * 调大在高航速下永远铺不满，门后反而更空。想加宽门景先提
+     * {@link StpConfig#CHUNK_SEND_PER_TICK}，再动这里。
+     */
     private static final int MOTION_RADIUS = 1;
+
     /** 上次主世界预载请求：RWF 巡航时 exteriorPos 每 tick 都变，用它识别「在飞」。 */
     private record WorldRequest(ResourceKey<Level> dim, int x, int z, long atMs) {}
+
+    /** atMs = 该玩家该维度「中心上次变化」的时刻（停稳判定靠它，不是上次调用时刻）。 */
     private static final Map<UUID, WorldRequest> LAST_WORLD_REQUEST = new ConcurrentHashMap<>();
+
+    /** 正在飞行中的玩家：delta 流据此跳过实体扫描（同步 getChunk 是加载源）。 */
+    private static final Set<UUID> MOTION_PLAYERS = ConcurrentHashMap.newKeySet();
+
+    public static boolean isInMotion(UUID playerId) {
+        // 未跟踪 = 已离场/断线，陈旧标记自愈
+        return MOTION_PLAYERS.contains(playerId) && StpShadowSync.isTracked(playerId);
+    }
 
     /**
      * 玩家在 TARDIS 里靠近内门时调用：预载主世界落点周围区块 + 实体快照。
      *
-     * <p>运动闸门：TARDIS 在 RWF 巡航时 {@code centerX/centerZ} 每 tick 都在变，追着灌 =
-     * 沿航迹烧 encode + 客户端池吃内存。中心一变：作废泵里围着旧中心的待编码队列；
-     * 上次请求还在节流窗内 → 判定在飞，只按 {@link #MOTION_RADIUS} 补一小圈；
-     * 否则是刚到新落点，只登记不发，下一次触发（5 tick）看到同一中心再走满档。
-     * 停稳后才是原流程（trackWorld / prepare 满档 / expandTo 远档 / 实体快照）。
-     * {@link StpTrigger} 无需改——巡航中它的重复调用在这里变得很便宜。
+     * <p>运动闸门：RWF 巡航时 {@code centerX/centerZ} 每 tick 都变，追着灌 = 沿航迹
+     * 烧 encode + 客户端池吃内存。在飞（上次换心在 {@link #MOTION_RESEND_MS} 内且中心又变了）：
+     * 作废围着旧中心的待编码队列，只补 {@link #MOTION_RADIUS} 小圈，不发 prepare/实体快照
+     * （ShadowSync 周期重推已够保活；飞行中的快照 = 暖机同步加载烧主线程）。
+     * 停稳/新落点才走满档流程。{@link StpTrigger} 无需改——巡航中它的重复调用在这里变得很便宜。
      */
     public static void requestPreloadWorld(MinecraftServer server, ServerPlayer player, ResourceKey<Level> worldDim, int centerX, int centerZ) {
         // 需求集合 − 玩家所在维度：自己脚下的维度永远不进池
         if (worldDim.equals(player.level().dimension())) return;
         UUID playerId = player.getUUID();
+        long now = System.currentTimeMillis();
+        WorldRequest prev = LAST_WORLD_REQUEST.get(playerId);
+        boolean moved = prev == null || !prev.dim().equals(worldDim)
+                || prev.x() != centerX || prev.z() != centerZ;
+        boolean inFlight = prev != null && prev.dim().equals(worldDim)
+                && moved && now - prev.atMs() < MOTION_RESEND_MS;
+        // 锚点跟踪永远更新：影世界/增量/票据都以它为中心
         StpShadowSync.trackWorld(playerId, worldDim, centerX, centerZ);
+        LAST_WORLD_REQUEST.put(playerId, new WorldRequest(worldDim, centerX, centerZ, moved ? now : prev.atMs()));
+        if (inFlight) {
+            MOTION_PLAYERS.add(playerId);
+            ServerLevel level = server.getLevel(worldDim);
+            if (level == null) return;
+            // 作废围着旧中心的待编码队列，只补小圈
+            StpChunkPump.clear(playerId, worldDim);
+            StpChunkPump.expandTo(player, level, centerX, centerZ, MOTION_RADIUS);
+            return;
+        }
+        MOTION_PLAYERS.remove(playerId);
+        // 停稳或新落点：满档流程（expandTo 幂等；快照有节流）
         sendPrepare(server, player, playerId, worldDim, false, StpConfig.WORLD_PRELOAD_RADIUS);
         ServerLevel level = server.getLevel(worldDim);
         if (level == null) return;
@@ -215,6 +263,7 @@ public final class StpManager {
     }
 
     // 通用发送
+
     /**
      * 四个入口共用的 prepare 发送点（StpShadowSync 影世界周期重推共用）。
      * dayTime 取目标维度的 tick 快照；rainStrength 取 getRainLevel(1.0F) 原值
@@ -320,6 +369,7 @@ public final class StpManager {
     }
 
     // 延迟实体快照（反竞态 + 预热游标）
+
     /**
      * 待发送的延迟快照。自维护队列、到期点选在 END_SERVER_TICK：它晚于当 tick
      * 的 level.tick，实体管理器的装载队列必然已推进完毕。
@@ -335,6 +385,7 @@ public final class StpManager {
          * WARMUP_PER_TICK；总闸防多门并发把同步 getChunk 堆成单拍尖峰。
          * 单门时 min(8, 4) = 4。 */
         static final int WARMUP_TOTAL_PER_TICK = 8;
+
         final ServerPlayer player;
         final ServerLevel level;
         final int centerX, centerZ;
@@ -342,6 +393,7 @@ public final class StpManager {
         int cx, cz;
         /** -1 = 还在铺区块；≥0 = 铺完后 +2 tick 的收集到期点。 */
         int dueTick = -1;
+
         PendingSnapshot(ServerPlayer player, ServerLevel level, int centerX, int centerZ) {
             this.player = player;
             this.level = level;
@@ -355,7 +407,11 @@ public final class StpManager {
             this.cx = minCX;
             this.cz = minCZ;
         }
-        ResourceKey<Level> dim() { return level.dimension(); }
+
+        ResourceKey<Level> dim() {
+            return level.dimension();
+        }
+
         /** 推进游标并强制加载，每 tick 至多 maxLoads 个；true = 范围铺完。
          * 已加载区块的 getChunk 是 µs 级查表，计入预算只是多花几 tick，无损。 */
         boolean advance(int maxLoads) {
@@ -378,6 +434,10 @@ public final class StpManager {
         ServerTickEvents.END_SERVER_TICK.register(StpManager::endServerTick);
     }
 
+    /** 实体快照最小间隔（每「玩家 × 维度」）。 */
+    private static final long SNAPSHOT_MIN_INTERVAL_MS = 5_000L;
+    private static final Map<UUID, Map<ResourceKey<Level>, Long>> LAST_SNAPSHOT_MS = new ConcurrentHashMap<>();
+
     /**
      * 收集入口：登记延迟快照，区块预热由 tick 回调限量推进。
      *
@@ -386,14 +446,19 @@ public final class StpManager {
      * 队列排空前命中空索引（「方块总在、坐垫概率性消失」的根因）。延迟让
      * 队列排空后再收集。
      *
-     * <p>去重键为 (玩家, 维度, 锚点)：多门并存时同一玩家可同时对多个维度
-     * 挂延迟快照，不同维度互不吞；预热窗（9 区块 ÷ 4/tick + 2 ≈ 5 tick）
-     * 远小于 10s 周期重推间隔，去重不吞周期重推。
+     * <p>去重 = 每「玩家 × 维度」至多一份待发快照 + 5s 最小间隔：新锚点直接顶替
+     * 旧快照（原键含坐标，飞行换锚时每次新坐标都是「新快照」，去重形同虚设）；
+     * 10s 周期重推不受节流影响。
      */
     static void requestEntitySnapshot(MinecraftServer server, ServerLevel level, int centerX, int centerZ, ServerPlayer player) {
-        for (PendingSnapshot p : PENDING_SNAPSHOTS) {
-            if (p.player == player && p.dim().equals(level.dimension()) && p.centerX == centerX && p.centerZ == centerZ) return;
-        }
+        UUID playerId = player.getUUID();
+        long now = System.currentTimeMillis();
+        Map<ResourceKey<Level>, Long> perDim = LAST_SNAPSHOT_MS.computeIfAbsent(playerId, k -> new ConcurrentHashMap<>());
+        Long last = perDim.get(level.dimension());
+        if (last != null && now - last < SNAPSHOT_MIN_INTERVAL_MS) return;
+        // 同维度旧快照作废：新锚点的才有意义
+        PENDING_SNAPSHOTS.removeIf(p -> p.player == player && p.dim().equals(level.dimension()));
+        perDim.put(level.dimension(), now);
         PENDING_SNAPSHOTS.add(new PendingSnapshot(player, level, centerX, centerZ));
     }
 

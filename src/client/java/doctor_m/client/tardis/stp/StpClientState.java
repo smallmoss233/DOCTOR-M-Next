@@ -8,6 +8,7 @@ import doctor_m.tardis.stp.StpConfig;
 import doctor_m.tardis.stp.StpPackets;
 import io.netty.buffer.Unpooled;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientChunkCache;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.multiplayer.PlayerInfo;
@@ -290,19 +291,22 @@ public final class StpClientState {
         }
         ClientLevel.ClientLevelData levelData = new ClientLevel.ClientLevelData(
                 mc.level != null ? mc.level.getDifficulty() : Difficulty.NORMAL, false, false);
-        int chunkRadius = ((ClientPacketListenerAccessor) conn).doctor_m$getServerChunkRadius();
+        int serverChunkRadius = ((ClientPacketListenerAccessor) conn).doctor_m$getServerChunkRadius();
         int simDist = ((ClientPacketListenerAccessor) conn).doctor_m$getServerSimulationDistance();
+        // [补丁E] prepared 影世界的 chunkRadius 不必跟主世界视距：池窗口由 keepRadius
+        // （POOL_WINDOW_CHUNKS）独立决定，视距 16 时 prepared level 白背一圈半径派生结构。
+        // 两个 ClientLevel 并存是本 mod 常态，这里是基线 commit 的免费折扣。
+        // 门后雾若读 level 半径会缩到窗口+2 档——窗口本来就只有 8，属预期。
+        int chunkRadius = Math.min(serverChunkRadius, StpConfig.POOL_WINDOW_CHUNKS + 2);
         try {
             // extractor 实参传主提取器：门户上下文会临时换掉、close 时还回
-            ClientLevel level = new ClientLevel(conn, levelData, dim, holderOpt.get(), chunkRadius, simDist,
-                    mc.levelExtractor, false, payload.biomeZoomSeed(), payload.seaLevel());
+            ClientLevel level = new ClientLevel(conn, levelData, dim, holderOpt.get(), chunkRadius, simDist, mc.levelExtractor, false, payload.biomeZoomSeed(), payload.seaLevel());
             Prepared p = new Prepared(payload.sessionId(), dim, dimTypeKey, level, levelData);
             p.dayTime = payload.dayTime();
             p.rainStrength = payload.rainStrength();
             p.keepRadius = Math.max(1, Math.min(chunkRadius, StpConfig.POOL_WINDOW_CHUNKS));
             POOL.put(dim, p); // 关键调用点：池条目创建（一个维度一条）
-            StpConfig.info("prebuilt ClientLevel for {} (chunkRadius={}, simDist={}, keepRadius={})",
-                    payload.dimensionId(), chunkRadius, simDist, p.keepRadius);
+            StpConfig.info("prebuilt ClientLevel for {} (chunkRadius={}, simDist={}, keepRadius={})", payload.dimensionId(), chunkRadius, simDist, p.keepRadius);
             return true;
         } catch (Throwable t) {
             StpConfig.warn("prebuilding ClientLevel for {} failed", payload.dimensionId(), t);
@@ -324,6 +328,33 @@ public final class StpClientState {
         // level 整体丢弃，GC 连同 chunk 缓存 / 光照一起收走；簿记清掉防误用
         p.liveChunks.clear();
         p.chunkCrc.clear();
+
+        // 先摘池引用，防止 closeFor 期间并发再入
+        POOL.remove(p.dimension, p);
+
+        // [补丁D·修正版] native 释放主战场：ctx 的 LevelRenderer/extractor
+        //（26.3 反编译确认：ClientLevel 本身无 close、无 native——chunkSource/
+        // entityStorage 全是堆，extractor 由外部持有；摘掉引用后整图随 GC 回收）
+        PortalDimRenderContext.closeFor(p.dimension);
+
+        for (Entity e : p.injectedEntities) {
+            p.level.removeEntity(e.getId(), Entity.RemovalReason.DISCARDED);
+        }
+        p.injectedEntities.clear();
+        p.lastTarget.clear();
+        p.pendingDelta.clear();
+        p.chunkCrc.clear();
+
+        // 堆侧提前释放（卫生，非必需）：逐块走 vanilla unload 同款语义
+        // ——drop + setLightEnabled(false) + 实体停 tick，与 evictChunk 同一套已验证 API
+        ClientChunkCache cache = p.level.getChunkSource();
+        for (long key : new ArrayList<>(p.liveChunks)) {
+            ChunkPos pos = new ChunkPos(keyX(key), keyZ(key));
+            cache.drop(pos);
+            cache.getLightEngine().setLightEnabled(pos, false);
+        }
+        p.liveChunks.clear();
+
     }
 
     public static boolean isPoolLevel(ClientLevel level) {

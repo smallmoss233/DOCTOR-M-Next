@@ -32,6 +32,8 @@
   "entity.doctor_m.console_control.rwf": "手动操纵",
 
   "message.doctor_m.console.coord_step": "§7坐标步进：±%s",
+  "doctor_m.control.facing.target": "目标 %s",
+  "doctor_m.control.facing.current": "当前 %s",
   "message.doctor_m.control.computer.not_bound": "⚠ 该控制台未绑定塔迪斯，无法使用电脑",
   "message.doctor_m.control.rwf.not_bound": "⚠ 该控制台未绑定塔迪斯，无法启动 RWF",
   "message.doctor_m.control.rwf.landed": "§a塔迪斯已强制降落",
@@ -101,6 +103,7 @@
 
   "message.doctor_m.tardis.interior.changing": "塔迪斯内饰更换中，请离开塔迪斯内部",
   "message.doctor_m.tardis.interior.completed": "塔迪斯内饰更换完成",
+  "message.doctor_m.tardis.interior.change_denied": "无法更换内饰：条件不满足（可能正在飞行或模板不存在）",
   "message.doctor_m.tardis.already_flying": "§7塔迪斯已在飞行中，潜行+右键降落",
   "message.doctor_m.tardis.busy": "§7塔迪斯正在移动中",
   "message.doctor_m.tardis.door_locked": "§7塔迪斯飞行中，门已锁定",

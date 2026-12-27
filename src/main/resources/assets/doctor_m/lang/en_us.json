@@ -32,6 +32,8 @@
   "entity.doctor_m.console_control.rwf": "Manual Steering",
 
   "message.doctor_m.console.coord_step": "§7Coord step: ±%s",
+  "doctor_m.control.facing.target": "Target %s",
+  "doctor_m.control.facing.current": "(now %s)",
   "message.doctor_m.control.computer.not_bound": "⚠ This console is not bound to a TARDIS — computer unavailable",
   "message.doctor_m.control.rwf.not_bound": "⚠ This console is not bound to a TARDIS — RWF unavailable",
   "message.doctor_m.control.rwf.landed": "§aTARDIS forced to land",
@@ -101,6 +103,7 @@
 
   "message.doctor_m.tardis.interior.changing": "TARDIS interior is changing — please step outside",
   "message.doctor_m.tardis.interior.completed": "TARDIS interior change complete",
+  "message.doctor_m.tardis.interior.change_denied": "Cannot change the interior: conditions not met (in flight, or the template is missing)",
   "message.doctor_m.tardis.already_flying": "§7The TARDIS is already in flight — sneak + right-click to land",
   "message.doctor_m.tardis.busy": "§7The TARDIS is moving",
   "message.doctor_m.tardis.door_locked": "§7Doors are locked while the TARDIS is in flight",

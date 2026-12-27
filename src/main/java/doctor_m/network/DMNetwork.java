@@ -60,6 +60,7 @@ public final class DMNetwork {
     /** 在 common 初始化器里调用一次。 */
     public static void register() {
         REG.commit();
+
         ServerHandlers.handle(SET_APPEARANCE, DMNetwork::handleSetAppearance);
         ServerHandlers.handle(SYNC_CONSOLE_CONTROLS, DMNetwork::handleSyncConsoleControls);
         ServerHandlers.handle(SET_INTERIOR, DMNetwork::handleSetInterior);
@@ -89,7 +90,8 @@ public final class DMNetwork {
         boolean success = TardisManager.requestInteriorChange(server, data, p.interiorId());
         if (!success) {
             // 失败反馈（可能是在飞行中、已经有更新在进行等）
-            player.sendSystemMessage(net.minecraft.network.chat.Component.literal("无法更换内饰：条件不满足（可能正在飞行或模板不存在）").withStyle(net.minecraft.ChatFormatting.RED));
+            player.sendSystemMessage(Component.translatable("message.doctor_m.tardis.interior.change_denied")
+                    .withStyle(ChatFormatting.RED));
         }
     }
 
@@ -152,7 +154,7 @@ public final class DMNetwork {
         if (data == null) return;
         boolean active = RwfManager.toggleStabilizer(server, data);
         player.sendOverlayMessage(Component.translatable(
-                active ? "doctor_m.rwf.stabilizer_on" : "doctor_m.rwf.stabilizer_off"));
+                active ? "message.doctor_m.rwf.stabilizer_on" : "message.doctor_m.rwf.stabilizer_off"));
     }
 
     /** RWF 调手刹：只认骑在 RWF 上的玩家；稳定器锁着松不开 → 复用手刹自己的金色提示 key。 */
@@ -176,7 +178,7 @@ public final class DMNetwork {
     private static void handleAutopilotKey(AutopilotKeyPayload p, ServerPlayer player) {
         if (!(player.getVehicle() instanceof RwfTardisEntity entity)) return;
         if (entity.isAutopilotActive()) {
-            RwfManager.cancelAutopilot(entity, player, "doctor_m.rwf.autopilot_cancelled");
+            RwfManager.cancelAutopilot(entity, player, "message.doctor_m.rwf.autopilot.cancelled");
             return;
         }
         ServerPlayNetworking.send(player, new OpenAutopilotScreenPayload(entity.getX(), entity.getZ())); // ★ 照你们"打开外观 UI"那句发包的写法，有 mosslib 的 send 就换它
@@ -196,6 +198,7 @@ public final class DMNetwork {
 
     /** 半去物质化开关：只认骑在 RWF 上的人。 */
     private static void handleTogglePhasing(TogglePhasingPayload p, ServerPlayer player) {
-        if (player.getVehicle() instanceof RwfTardisEntity entity) RwfManager.togglePhasing(entity, player);
+        if (player.getVehicle() instanceof RwfTardisEntity entity)
+            RwfManager.togglePhasing(entity, player);
     }
 }

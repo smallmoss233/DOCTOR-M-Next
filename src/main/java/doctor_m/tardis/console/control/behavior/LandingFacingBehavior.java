@@ -32,19 +32,18 @@ import org.jetbrains.annotations.Nullable;
  *
  * <h2>动作栏反馈</h2>
  * 每次点击向<b>操作者</b>发动作栏：目标朝向（金色）+ 当前朝向（灰色），
- * 例如 {@code 目标 东  当前 北}。与坐标控件同一套反馈风格
+ * 例如 {@code 目标 东 当前 北}。与坐标控件同一套反馈风格
  * （{@code ClientboundSetActionBarTextPacket}，26.3 的
  * {@code displayClientMessage(comp, true)} 已不可用），只发操作者本人。
- * 文案走翻译键 {@code doctor_m.control.facing.*}，键缺失时回退中文
- * （{@code translatableWithFallback}），方向名走
- * {@code doctor_m.direction.<name>}，同理回退。
+ * 文案走翻译键 {@code doctor_m.control.facing.target} /
+ * {@code doctor_m.control.facing.current}（已收进 zh_cn / en_us），
+ * 键缺失时回退中文（{@code translatableWithFallback}），
+ * 方向名走 {@code doctor_m.direction.<name>}，同理回退。
  */
 public final class LandingFacingBehavior implements ControlBehavior {
 
     /** 档位 0..3 的朝向顺序：北 → 东 → 南 → 西（顺时针）。 */
-    public static final Direction[] ORDER = {
-            Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST
-    };
+    public static final Direction[] ORDER = { Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST };
 
     public LandingFacingBehavior() {}
 
@@ -67,23 +66,19 @@ public final class LandingFacingBehavior implements ControlBehavior {
     }
 
     // =========================================================
-    //                      交互反馈
+    // 交互反馈
     // =========================================================
 
     @Override
-    public void onTierChanged(ServerLevel level, TardisData data, ConsoleControlEntity entity,
-                              @Nullable ServerPlayer player,
-                              ClickType click, int oldTier, int newTier) {
+    public void onTierChanged(ServerLevel level, TardisData data, ConsoleControlEntity entity, @Nullable ServerPlayer player, ClickType click, int oldTier, int newTier) {
         if (player == null) return;
-
         Direction target = facingOf(newTier);
         Direction current = data.exteriorFacing();
-
         Component msg = Component.empty()
                 .append(Component.translatableWithFallback(
                                 "doctor_m.control.facing.target", "目标 %s", name(target))
                         .withStyle(ChatFormatting.GOLD))
-                .append(Component.literal("  ").withStyle(ChatFormatting.DARK_GRAY))
+                .append(Component.literal(" ").withStyle(ChatFormatting.DARK_GRAY))
                 .append(Component.translatableWithFallback(
                                 "doctor_m.control.facing.current", "当前 %s", name(current))
                         .withStyle(ChatFormatting.GRAY));
@@ -94,10 +89,10 @@ public final class LandingFacingBehavior implements ControlBehavior {
     private static Component name(Direction d) {
         String fallback = switch (d) {
             case NORTH -> "北";
-            case EAST  -> "东";
+            case EAST -> "东";
             case SOUTH -> "南";
-            case WEST  -> "西";
-            default    -> d.getName();
+            case WEST -> "西";
+            default -> d.getName();
         };
         return Component.translatableWithFallback("doctor_m.direction." + d.getName(), fallback);
     }

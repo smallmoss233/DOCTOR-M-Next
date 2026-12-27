@@ -495,7 +495,7 @@ public final class RwfManager {
             entity.autopilotStallTicks = 0;
             entity.autopilotEscapeCount = 0;
         } else if (++entity.autopilotStallTicks > AUTOPILOT_STALL_CANCEL_TICKS) {
-            cancelAutopilot(entity, rider, "doctor_m.rwf.autopilot_stuck");
+            cancelAutopilot(entity, rider, "message.doctor_m.rwf.autopilot.stuck");
             return;
         } else if (!entity.isPhasing() && entity.autopilotStallTicks % AUTOPILOT_STALL_RESCAN_TICKS == AUTOPILOT_STALL_SCAN_TICKS) {
             // 没进展 2 秒 → 扫出口；每 4 秒再扫一次；绕了两次还卡 → 穿
@@ -513,7 +513,7 @@ public final class RwfManager {
         }
 
         if (++entity.autopilotTicks > AUTOPILOT_TIMEOUT_TICKS) {
-            cancelAutopilot(entity, rider, "doctor_m.rwf.autopilot_timeout");
+            cancelAutopilot(entity, rider, "message.doctor_m.rwf.autopilot.timeout");
         }
     }
 

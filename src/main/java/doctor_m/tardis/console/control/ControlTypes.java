@@ -75,18 +75,6 @@ public final class ControlTypes {
             new ControlType("stabilizer", 2, 0.4f, TierMode.CLAMP)
                     .behavior(new StabilizerBehavior()));
 
-    /** 拉杆：常见 2 档短行程。 */
-    public static final ControlType LEVER = register(
-            new ControlType("lever", 2, 0.5f, TierMode.CLAMP));
-
-    /** 按钮：单档，按一下。 */
-    public static final ControlType BUTTON = register(
-            new ControlType("button", 1, 0.2f, TierMode.CLAMP));
-
-    /** 模式旋钮：多档循环。目前无业务逻辑，走 {@link ControlBehavior#NONE}。 */
-    public static final ControlType MODE = register(
-            new ControlType("mode", 3, 0.6f, TierMode.CYCLE));
-
     /** 控制台电脑：单档按钮，点击打开控制台主页面（外观 / 内饰 / 自动巡航）。 */
     public static final ControlType COMPUTER = register(
             new ControlType("computer", 1, 0.2f, TierMode.CLAMP)

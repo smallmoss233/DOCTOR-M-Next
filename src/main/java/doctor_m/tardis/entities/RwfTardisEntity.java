@@ -4,6 +4,7 @@ import com.mojang.serialization.Codec;
 import doctor_m.register.DMEntityTypes;
 import doctor_m.register.DMSounds;
 import doctor_m.tardis.TardisManager;
+import doctor_m.tardis.console.control.behavior.StabilizerBehavior;
 import doctor_m.tardis.data.TardisData;
 import doctor_m.tardis.flight.RwfManager;
 import doctor_m.tardis.flight.TardisFlightEffects;
@@ -202,6 +203,8 @@ public class RwfTardisEntity extends Entity implements TardisExteriorCarrier {
     public double autopilotPhaseNeed = 6.0;
     /** 最近一次机动指令的 tickCount——自动档的"机动中"信号 */
     public int autopilotLastDodgeTick;
+    /** 巡航中关稳定器的二次确认武装起点（0 = 未武装）。只服务端用，不存档 */
+    public int stabOffArmTick;
 
     // 客户端：绕行 / 航向 / 视觉（不存档）
     private int escapeSeenId;
@@ -496,13 +499,28 @@ public class RwfTardisEntity extends Entity implements TardisExteriorCarrier {
     }
 
     private void tickServer(ServerLevel server) {
-        // 档位每刻自愈同步
         TardisData controls = TardisManager.get(server.getServer(), this.doctor_m$tardisId());
         if (controls != null) {
+            // 档位每刻自愈同步
             int tier = controls.throttle();
             if (this.getEntityData().get(DATA_THROTTLE) != tier) this.getEntityData().set(DATA_THROTTLE, tier);
             int hb = controls.handbrake();
             if (this.getEntityData().get(DATA_HANDBRAKE) != hb) this.getEntityData().set(DATA_HANDBRAKE, hb);
+
+            // ★ 巡航依赖稳定器：稳定器被关掉（控制台 / 按键 / 命令，任何路径）→ 巡航就地结束
+            if (this.isAutopilotActive() && !StabilizerBehavior.isActive(controls)) {
+                RwfManager.interruptForStabilizerOff(this,
+                        this.getControllingPassenger() instanceof ServerPlayer sp ? sp : null);
+            }
+
+            // ★ 巡航标志每刻自愈；切回手动那一 tick 稳定器限制复活，当场撤回高档位
+            boolean ap = this.isAutopilotActive();
+            if (controls.autopilotActive() != ap) {
+                controls.setAutopilotActive(ap);
+                if (!ap && StabilizerBehavior.isActive(controls)) {
+                    StabilizerBehavior.clampNow(server.getServer(), controls);
+                }
+            }
         }
 
         this.noPhysics = this.isPhasing();  // 服务端自己的碰撞判定/解除合法性看它

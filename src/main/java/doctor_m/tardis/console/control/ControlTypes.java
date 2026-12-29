@@ -85,6 +85,16 @@ public final class ControlTypes {
             new ControlType("rwf", 1, 0.2f, TierMode.CLAMP)
                     .behavior(new RwfBehavior()));
 
+    /** 维度切换：单档按钮，左键 = 上一个、右键 = 下一个，在可前往维度列表里循环。 */
+    public static final ControlType DIMENSION = register(
+            new ControlType("dimension", 1, 0.2f, TierMode.CLAMP)
+                    .behavior(new DimensionBehavior()));
+
+    /** 随机发生器：2 档 CYCLE 脉冲，点击在当前目标坐标基础上随机漂移；潜行右键撤回到外门坐标。 */
+    public static final ControlType RANDOMIZER = register(
+            new ControlType("randomizer", 2, 0.3f, TierMode.CYCLE)
+                    .behavior(new RandomizerBehavior()));
+
     // =========================================================
     //                        注册 / 查询
     // =========================================================

@@ -21,40 +21,60 @@ import org.jetbrains.annotations.Nullable;
  * <p>开启时：手刹<b>拉到顶</b>且之后不许放松（{@link HandbrakeBehavior#limitTargetTier}），
  * 油门封顶 {@link ThrottleBehavior#STABILIZER_CAP} 档（{@link ThrottleBehavior#limitTargetTier}）。
  *
- * <p>限制是各行为<b>实时查</b>稳定器档位生效的——关闭后自动解除，无需清理。
+ * <p><b>巡航后门</b>：自动巡航进行中（{@link TardisData#autopilotActive()}）限制整体让路，
+ * {@code autoDrive} 可以把档位随便推高（油门 3 / 手刹 1 → 推力 ×6.43）。
+ * 巡航一结束限制立刻复活，被推高的档位由 {@code cancelAutopilot} 调 {@link #clampNow} 当场撤回。
+ *
+ * <p>限制是各行为<b>实时查</b>的：{@link #limitsActive} 是唯一判断入口——
+ * 关掉稳定器、或巡航结束，限制自动生效，无需清理。
  */
 public final class StabilizerBehavior implements ControlBehavior {
 
     /** 手刹最高档（0 起算）。 */
     private static final int HANDBRAKE_MAX = ControlTypes.HANDBRAKE.defaultTiers() - 1;
 
-    /** 稳定器是否开启。手刹/油门的夹取钩子实时调它。 */
+    /** 稳定器开关本身。存档/多控制台同步/绑定判断用它——巡航中它仍然是"开着的"。 */
     public static boolean isActive(TardisData data) {
         return data.stabilizer();
+    }
+
+    /**
+     * 档位限制此刻是否生效 = 开关开着 且 没在自动巡航。
+     * 手刹/油门的夹取钩子、autoDrive 的封顶逻辑都调这个——巡航给电脑开的后门就在这一行。
+     */
+    public static boolean limitsActive(TardisData data) {
+        return data.stabilizer() && !data.autopilotActive();
+    }
+
+    /**
+     * 把档位表拉回稳定器要求的形态：手刹到顶、油门压回上限。
+     * 开稳定器时调；巡航结束时也调（电脑推高的档位瞬间撤回）。
+     */
+    public static void clampNow(MinecraftServer server, TardisData data) {
+        // 直接写档位表，不走 HandbrakeBehavior 的业务回调——只动杆子
+        TardisManager.setControlTier(server, data, ControlTypes.HANDBRAKE.id(), HANDBRAKE_MAX);
+        if (data.throttle() > ThrottleBehavior.STABILIZER_CAP) {
+            TardisManager.setControlTier(server, data, ControlTypes.THROTTLE.id(), ThrottleBehavior.STABILIZER_CAP);
+        }
     }
 
     @Override
     public void onTierChanged(ServerLevel level, TardisData data, ConsoleControlEntity entity,
                               @Nullable ServerPlayer player, ClickType click, int oldTier, int newTier) {
-        if (newTier <= 0) return;  // 关闭：限制是实时查档位的，自动解除
+        if (newTier <= 0) return;  // 关闭：限制是实时查的，自动解除
 
         MinecraftServer server = level.getServer();
         if (server == null) return;
 
-        // 1. 手刹拉到顶：写全局档位表 + 广播（所有控制台的手刹实体动画同步跳到顶）。
-        //    直接写档位表，不走 HandbrakeBehavior 的回调——只动杆子，不触发业务。
-        TardisManager.setControlTier(server, data, ControlTypes.HANDBRAKE.id(), HANDBRAKE_MAX);
-
-        // 2. 油门超限压回上限（同样只动杆子，不触发起飞/降落业务）。
-        //    飞行中航速由 TardisFlight.speedOf 读档位表折算，一行飞行代码都不用动。
-        int throttle = data.tier(ControlTypes.THROTTLE.id());
-        if (throttle > ThrottleBehavior.STABILIZER_CAP) {
-            TardisManager.setControlTier(server, data, ControlTypes.THROTTLE.id(), ThrottleBehavior.STABILIZER_CAP);
+        if (limitsActive(data)) {
+            clampNow(server, data);   // 手刹到顶 + 油门压回上限
         }
+        // 巡航中开稳定器不夹档位：电脑正用高档位跑，夹了等于掐断巡航
 
-        // 3. 操作者反馈
         if (player != null) {
-            player.sendOverlayMessage(Component.translatable("message.doctor_m.stabilizer.on")
+            boolean ap = data.autopilotActive();
+            player.sendOverlayMessage(Component.translatable(
+                            ap ? "message.doctor_m.stabilizer.on_autopilot" : "message.doctor_m.stabilizer.on")
                     .withStyle(ChatFormatting.AQUA));
         }
     }

@@ -30,10 +30,17 @@
   "entity.doctor_m.console_control.mode": "Mode Dial",
   "entity.doctor_m.console_control.computer": "Console Computer",
   "entity.doctor_m.console_control.rwf": "Manual Steering",
+  "entity.doctor_m.console_control.dimension": "Dimension Switcher",
+  "entity.doctor_m.console_control.randomizer": "Randomizer",
 
   "message.doctor_m.console.coord_step": "§7Coord step: ±%s",
   "doctor_m.control.facing.target": "Target %s",
   "doctor_m.control.facing.current": "(now %s)",
+  "message.doctor_m.control.dimension.current": "Dimension: %s",
+  "message.doctor_m.control.dimension.no_pos": "No destination coordinates available",
+  "message.doctor_m.control.randomizer.current": "Random coords: X %s Y %s Z %s",
+  "message.doctor_m.control.randomizer.reset": "Reset to exterior door %d, %d, %d",
+  "message.doctor_m.control.randomizer.reset_failed": "Cannot reset: exterior door position unknown",
   "message.doctor_m.control.computer.not_bound": "⚠ This console is not bound to a TARDIS — computer unavailable",
   "message.doctor_m.control.rwf.not_bound": "⚠ This console is not bound to a TARDIS — RWF unavailable",
   "message.doctor_m.control.rwf.landed": "§aTARDIS forced to land",
@@ -85,7 +92,6 @@
   "doctor_m.appearance.category.police_box": "Police Box",
   "doctor_m.appearance.category.time_capsule": "Time Capsule",
   "doctor_m.appearance.category.uncategorized": "Uncategorized",
-
   "doctor_m.appearance.name.doctor_m.police_box": "Classic Police Box",
   "doctor_m.appearance.name.doctor_m.blue_box": "Blue Box",
   "doctor_m.appearance.name.doctor_m.x_police_box": "X's Blue Box",
@@ -95,6 +101,12 @@
 
   "doctor_m.interior.doctor_m.classic_interior": "Test Control Room",
   "doctor_m.interior.doctor_m.classic_interior_2": "Test Control Room 2",
+
+  "dimension.minecraft.overworld": "Earth",
+  "dimension.minecraft.the_end": "The End",
+  "dimension.minecraft.the_nether": "The Nether",
+  "dimension.doctor_m.trenzalore": "Trenzalore",
+  "dimension.doctor_m.titan": "Titan",
 
   "doctor_m.direction.north": "North",
   "doctor_m.direction.south": "South",
@@ -119,6 +131,7 @@
   "message.doctor_m.stabilizer.vertical_adjusted": "Stabilizer: vertical scan calibrated the landing spot (Y %s → %s)",
   "message.doctor_m.stabilizer.facing_adjusted": "Stabilizer: door blocked — auto-rotated to face a clear direction",
   "message.doctor_m.stabilizer.auto_landing": "Stabilizer: destination reached, auto-landing",
+  "message.doctor_m.stabilizer.on_autopilot": "Stabilizer on — limits suspended while autopilot flies",
 
   "key.category.doctor_m.next": "DOCTOR M-Next",
   "key.doctor_m.rwf_throttle_up": "RWF Throttle +",
@@ -138,7 +151,6 @@
   "message.doctor_m.rwf.phase_off": "Phasing: ended",
   "message.doctor_m.rwf.phase_blocked": "Still inside blocks — cannot end phasing. Fly into open space first",
   "message.doctor_m.rwf.exit_prompt": "Landed — press Shift to disengage RWF",
-
   "message.doctor_m.rwf.autopilot.started": "Autopilot engaged: destination %s, %s · target altitude %s (press the autopilot key again to cancel)",
   "message.doctor_m.rwf.autopilot.cancelled": "Autopilot cancelled — manual control",
   "message.doctor_m.rwf.autopilot.arrived": "Arrived over the destination — autopilot finished",
@@ -152,10 +164,13 @@
   "message.doctor_m.rwf.autopilot.dodge": "Predictive dodge: obstacle ahead",
   "message.doctor_m.rwf.autopilot.hoist": "Climbing: clearing water/terrain",
   "message.doctor_m.rwf.autopilot.retarget": "Autopilot computer: terrain re-scanned, target altitude adjusted to %s",
+  "message.doctor_m.rwf.autopilot.stabilizer_required": "Autopilot needs the stabilizer, but it can't be enabled right now — check the console",
+  "message.doctor_m.rwf.autopilot.stabilizer_auto_on": "Stabilizer auto-enabled: autopilot requires it",
+  "message.doctor_m.rwf.autopilot.stabilizer_off": "Autopilot interrupted: stabilizer turned off",
+  "message.doctor_m.rwf.stabilizer_confirm_off": "⚠ Turning the stabilizer off ends autopilot — press again within 5s to confirm",
 
   "doctor_m.command.error.invalid_id": "§cInvalid UUID: §b%s",
   "doctor_m.command.error.player_only": "§cThis command can only be run by a player",
-
   "doctor_m.command.tardis.no_own": "§cYou don't own a TARDIS",
   "doctor_m.command.tardis.not_found": "§cTARDIS not found: §b%s",
   "doctor_m.command.tardis.nearby.none": "No TARDIS nearby.",
@@ -190,11 +205,17 @@
   "doctor_m.command.tardis.brake.on": "§aParking brake engaged",
   "doctor_m.command.tardis.brake.off": "§aParking brake released",
   "doctor_m.command.tardis.interior.opened": "§aOpening interior selector: %s",
-
+  "doctor_m.command.tardis.rwf.start": "RWF engaged — steer by looking, Space/Shift for altitude",
+  "doctor_m.command.tardis.rwf.stop": "RWF disengaged",
+  "doctor_m.command.tardis.rwf.land": "TARDIS forced to land",
+  "doctor_m.command.tardis.rwf.player_only": "Only a player can engage RWF",
+  "doctor_m.command.tardis.rwf.not_riding": "You are not piloting a TARDIS",
+  "doctor_m.command.tardis.rwf.already_active": "This TARDIS is already in RWF flight",
+  "doctor_m.command.tardis.rwf.not_active": "This TARDIS is not in RWF flight",
+  "doctor_m.command.tardis.rwf.fail": "Failed to engage RWF: exterior blocks missing or no rider",
   "doctor_m.command.client.appearance.list.empty": "No appearances available.",
   "doctor_m.command.client.appearance.list.header": "Available appearances (%s):",
   "doctor_m.command.client.appearance.list.entry": " %s %s",
-
   "doctor_m.command.debug.need_target": "§cSpecify a TARDIS UUID, stand inside one, or have exactly one registered",
   "doctor_m.command.debug.crash.success": "§aForce-crashed the TARDIS",
   "doctor_m.command.debug.crash.already": "§7This TARDIS is already crashed",
@@ -217,15 +238,6 @@
   "doctor_m.command.debug.tpd.fail.not_tardis": "§cCannot enter dimension: %s (not a valid TARDIS dimension)",
   "doctor_m.command.debug.tpd.fail.not_registered": "§cCannot enter dimension: %s (this TARDIS is not registered)",
   "doctor_m.command.debug.tpd.fail.not_loaded": "§cCannot enter dimension: %s (dimension not loaded)",
-
-  "doctor_m.command.tardis.rwf.start": "RWF engaged — steer by looking, Space/Shift for altitude",
-  "doctor_m.command.tardis.rwf.stop": "RWF disengaged",
-  "doctor_m.command.tardis.rwf.land": "TARDIS forced to land",
-  "doctor_m.command.tardis.rwf.player_only": "Only a player can engage RWF",
-  "doctor_m.command.tardis.rwf.not_riding": "You are not piloting a TARDIS",
-  "doctor_m.command.tardis.rwf.already_active": "This TARDIS is already in RWF flight",
-  "doctor_m.command.tardis.rwf.not_active": "This TARDIS is not in RWF flight",
-  "doctor_m.command.tardis.rwf.fail": "Failed to engage RWF: exterior blocks missing or no rider",
 
   "doctor_m.item.stattenheim.crashed": "⚠ The TARDIS cannot start!",
   "doctor_m.item.stattenheim.unbound": "⚠ No TARDIS bound — enter one and sneak + right-click to bind",

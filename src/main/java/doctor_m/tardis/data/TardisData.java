@@ -50,6 +50,12 @@ public final class TardisData {
     private BlockPos targetPos = null;
     private final Map<String, Integer> controlTiers = new LinkedHashMap<>();
 
+    /** 自动巡航进行中（服务端内存态，不存档）：稳定器的档位限制在此期间整体让路 */
+    private boolean autopilotActive;
+
+    public boolean autopilotActive() { return this.autopilotActive; }
+    public void setAutopilotActive(boolean v) { this.autopilotActive = v; }
+
     // 构造器
     public TardisData(UUID id, ResourceKey<Level> exteriorDim, BlockPos exteriorPos,
                       Direction exteriorFacing, BlockPos interiorPos, Direction interiorFacing) {

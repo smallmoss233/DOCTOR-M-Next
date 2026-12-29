@@ -30,10 +30,17 @@
   "entity.doctor_m.console_control.mode": "模式旋钮",
   "entity.doctor_m.console_control.computer": "控制台电脑",
   "entity.doctor_m.console_control.rwf": "手动操纵",
+  "entity.doctor_m.console_control.dimension": "维度切换",
+  "entity.doctor_m.console_control.randomizer": "随机发生器",
 
   "message.doctor_m.console.coord_step": "§7坐标步进：±%s",
   "doctor_m.control.facing.target": "目标 %s",
   "doctor_m.control.facing.current": "当前 %s",
+  "message.doctor_m.control.dimension.current": "维度: %s",
+  "message.doctor_m.control.dimension.no_pos": "没有可用的目标坐标",
+  "message.doctor_m.control.randomizer.current": "随机坐标: X %s Y %s Z %s",
+  "message.doctor_m.control.randomizer.reset": "已重置为外门坐标 %d, %d, %d",
+  "message.doctor_m.control.randomizer.reset_failed": "无法重置：外门位置未知",
   "message.doctor_m.control.computer.not_bound": "⚠ 该控制台未绑定塔迪斯，无法使用电脑",
   "message.doctor_m.control.rwf.not_bound": "⚠ 该控制台未绑定塔迪斯，无法启动 RWF",
   "message.doctor_m.control.rwf.landed": "§a塔迪斯已强制降落",
@@ -85,7 +92,6 @@
   "doctor_m.appearance.category.police_box": "警亭",
   "doctor_m.appearance.category.time_capsule": "时间舱",
   "doctor_m.appearance.category.uncategorized": "未分类",
-
   "doctor_m.appearance.name.doctor_m.police_box": "经典警亭",
   "doctor_m.appearance.name.doctor_m.blue_box": "蓝盒子",
   "doctor_m.appearance.name.doctor_m.x_police_box": "X 的蓝盒子",
@@ -95,6 +101,12 @@
 
   "doctor_m.interior.doctor_m.classic_interior": "测试控制室",
   "doctor_m.interior.doctor_m.classic_interior_2": "测试控制室 2",
+
+  "dimension.minecraft.overworld": "地球",
+  "dimension.minecraft.the_end": "末路之地",
+  "dimension.minecraft.the_nether": "下界",
+  "dimension.doctor_m.trenzalore": "§3特兰泽洛",
+  "dimension.doctor_m.titan": "土卫六-泰坦",
 
   "doctor_m.direction.north": "北",
   "doctor_m.direction.south": "南",
@@ -119,6 +131,7 @@
   "message.doctor_m.stabilizer.vertical_adjusted": "稳定器：垂直扫描已校准落点（Y %s → %s）",
   "message.doctor_m.stabilizer.facing_adjusted": "稳定器：正门受阻，已自动转向无阻挡方向",
   "message.doctor_m.stabilizer.auto_landing": "稳定器：已抵达目的地，自动降落",
+  "message.doctor_m.stabilizer.on_autopilot": "稳定器已开启（巡航期间限制让位给电脑）",
 
   "key.category.doctor_m.next": "DOCTOR M-Next",
   "key.doctor_m.rwf_throttle_up": "RWF 油门 +",
@@ -138,7 +151,6 @@
   "message.doctor_m.rwf.phase_off": "半去物质化：解除",
   "message.doctor_m.rwf.phase_blocked": "仍在方块中，无法解除：先飞到空处",
   "message.doctor_m.rwf.exit_prompt": "已着陆——按 Shift 退出 RWF",
-
   "message.doctor_m.rwf.autopilot.started": "自动巡航启动：目的地 %s, %s · 目标高度 %s（再按巡航键取消）",
   "message.doctor_m.rwf.autopilot.cancelled": "自动巡航已取消，手动控制",
   "message.doctor_m.rwf.autopilot.arrived": "已到达目的地上方，自动巡航结束",
@@ -152,10 +164,13 @@
   "message.doctor_m.rwf.autopilot.dodge": "预判绕行：前方障碍",
   "message.doctor_m.rwf.autopilot.hoist": "爬升：避开水面/地形",
   "message.doctor_m.rwf.autopilot.retarget": "巡航电脑：已重新扫描地表，目标高度调整为 %s",
+  "message.doctor_m.rwf.autopilot.stabilizer_required": "巡航需要稳定器，但当前无法开启（约束挡住了）——先检查控制台",
+  "message.doctor_m.rwf.autopilot.stabilizer_auto_on": "稳定器已自动开启：巡航需要",
+  "message.doctor_m.rwf.autopilot.stabilizer_off": "巡航中断：稳定器已关闭",
+  "message.doctor_m.rwf.stabilizer_confirm_off": "⚠ 关闭稳定器会中断巡航：5 秒内再按一次确认",
 
   "doctor_m.command.error.invalid_id": "§c无效的 UUID：§b%s",
   "doctor_m.command.error.player_only": "§c该命令只能由玩家执行",
-
   "doctor_m.command.tardis.no_own": "§c你还没有塔迪斯",
   "doctor_m.command.tardis.not_found": "§c找不到塔迪斯：§b%s",
   "doctor_m.command.tardis.nearby.none": "附近没有塔迪斯。",
@@ -190,11 +205,17 @@
   "doctor_m.command.tardis.brake.on": "§a驻车制动已拉起",
   "doctor_m.command.tardis.brake.off": "§a驻车制动已释放",
   "doctor_m.command.tardis.interior.opened": "§a打开内饰选择：%s",
-
+  "doctor_m.command.tardis.rwf.start": "RWF 已启动——往哪看往哪飞，Space/Shift 升降",
+  "doctor_m.command.tardis.rwf.stop": "RWF 已解除",
+  "doctor_m.command.tardis.rwf.land": "塔迪斯已强制降落",
+  "doctor_m.command.tardis.rwf.player_only": "只有玩家能启动 RWF",
+  "doctor_m.command.tardis.rwf.not_riding": "你没有在驾驶塔迪斯",
+  "doctor_m.command.tardis.rwf.already_active": "该塔迪斯已处于 RWF 飞行中",
+  "doctor_m.command.tardis.rwf.not_active": "该塔迪斯未处于 RWF 飞行中",
+  "doctor_m.command.tardis.rwf.fail": "RWF 启动失败：外部方块缺失或没有骑手",
   "doctor_m.command.client.appearance.list.empty": "无可用外观",
   "doctor_m.command.client.appearance.list.header": "可用外观（%s）：",
   "doctor_m.command.client.appearance.list.entry": " %s %s",
-
   "doctor_m.command.debug.need_target": "§c请指定塔迪斯 UUID，或站在某台塔迪斯舱内，或全服仅注册一台",
   "doctor_m.command.debug.crash.success": "§a已强制坠毁塔迪斯",
   "doctor_m.command.debug.crash.already": "§7该塔迪斯已处于坠毁状态",
@@ -217,15 +238,6 @@
   "doctor_m.command.debug.tpd.fail.not_tardis": "§c无法进入维度：%s（不是有效的塔迪斯维度）",
   "doctor_m.command.debug.tpd.fail.not_registered": "§c无法进入维度：%s（该塔迪斯未注册）",
   "doctor_m.command.debug.tpd.fail.not_loaded": "§c无法进入维度：%s（维度未加载）",
-
-  "doctor_m.command.tardis.rwf.start": "RWF 已启动——往哪看往哪飞，Space/Shift 升降",
-  "doctor_m.command.tardis.rwf.stop": "RWF 已解除",
-  "doctor_m.command.tardis.rwf.land": "塔迪斯已强制降落",
-  "doctor_m.command.tardis.rwf.player_only": "只有玩家能启动 RWF",
-  "doctor_m.command.tardis.rwf.not_riding": "你没有在驾驶塔迪斯",
-  "doctor_m.command.tardis.rwf.already_active": "该塔迪斯已处于 RWF 飞行中",
-  "doctor_m.command.tardis.rwf.not_active": "该塔迪斯未处于 RWF 飞行中",
-  "doctor_m.command.tardis.rwf.fail": "RWF 启动失败：外部方块缺失或没有骑手",
 
   "doctor_m.item.stattenheim.crashed": "⚠ 塔迪斯无法启动！",
   "doctor_m.item.stattenheim.unbound": "⚠ 未绑定塔迪斯：进船后潜行+右键绑定",

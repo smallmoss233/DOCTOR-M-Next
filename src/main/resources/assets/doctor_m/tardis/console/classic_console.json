@@ -10,32 +10,26 @@
   "controls": {
     "油门": {
       "type": "throttle",
-      "tiers": 5,
       "animation": "animation.console.throttle"
     },
     "刹车": {
       "type": "handbrake",
-      "tiers": 3,
       "animation": "animation.console.handbrake"
     },
     "驻车制动": {
       "type": "parking_brake",
-      "tiers": 2,
       "animation": "animation.console.parking_brake"
     },
     "朝向控制": {
       "type": "landing_facing",
-      "tiers": 4,
       "animation": "animation.console.landing_facing"
     },
     "稳定器": {
       "type": "stabilizer",
-      "tiers": 2,
       "animation": "animation.console.stabilizer"
     },
     "RWF": {
       "type": "rwf",
-      "tiers": 1,
       "animation": "animation.console.rwf"
     }
   }

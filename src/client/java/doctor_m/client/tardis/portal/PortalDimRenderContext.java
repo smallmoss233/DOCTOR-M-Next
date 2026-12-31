@@ -25,7 +25,6 @@ import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
-import net.minecraft.util.ARGB;
 import net.minecraft.util.Mth;
 import net.minecraft.world.attribute.EnvironmentAttributeProbe;
 import net.minecraft.world.level.Level;
@@ -55,8 +54,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * sizeChanged 也算进重建条件，移动时每跨一个 256px 档位就全量重建一次（1500 星 + 8 个 GpuBuffer），
  * 表现为门内天空随移动闪烁。</li>
  * <li>云参数：vanilla 云 pass 只读本类这份独立 LevelRenderState 的 cloudColor / cloudHeight，不读 mc.level。
- * LevelExtractor.extract 会按「门户相机探针的 CLOUD_COLOR/CLOUD_HEIGHT」填；prepared level 的环境属性里
- * 没有云（TARDIS/自建维度）才留下 alpha 0，此时按目标维度兜底。</li>
+ * LevelExtractor.extract 按「门户相机探针的 CLOUD_COLOR/CLOUD_HEIGHT」填。★ alpha 0 是合法的
+ * 「本维度没有云」（下界 / 末地 / TARDIS 内部 / 没配云属性的自建维度），<b>不是</b>缺失数据——
+ * 不做任何兜底。旧版对跨维度目标强制套「主世界白云 + 高度 192」，直接把云塞进了地狱和末地。</li>
  * <li>★ 云纹理：{@code CloudRenderer extends SimplePreparableReloadListener}，clouds.png 只在 apply() 里解析
  * 并赋给 texture，而 apply() 只由 ResourceManager 的 reload 流程触发。门户的 LevelRenderer 是 new 出来的，
  * 从未注册进 reload 监听器 → texture 恒 null → prepare()/render() 首行就 return，云永远不画。
@@ -271,29 +271,11 @@ public final class PortalDimRenderContext {
                 }
             }
 
-            // ---- 2.5 ★ 云参数 ----
-            // LevelExtractor.extract 已按「门户相机探针的 CLOUD_COLOR/CLOUD_HEIGHT」填过了；
-            // 只有 prepared level 的环境属性里没有云（TARDIS/自建维度）才留下 alpha 0，此时按目标维度兜底。
+            // ---- 2.5 ★ 云参数：完全交给环境属性，不做任何兜底 ----
+            // alpha 0 = 本维度没有云（下界 / 末地 / TARDIS 内部 / 没配云属性的自建维度），
+            // 是合法状态而不是"数据缺失"。旧版对跨维度目标强制套「主世界白云 + 高度 192」，
+            // 直接把云塞进了地狱和末地。主世界的值由 extractor 按门户相机探针正常填（实测 alpha=204）。
             this.renderState.blockOutlineRenderState = null; // 主世界射线别画进门内
-            int cloudColor = this.renderState.cloudColor;
-            float cloudHeight = this.renderState.cloudHeight;
-            if (ARGB.alpha(cloudColor) == 0) {
-                boolean crossDim = (mc.level == null || mc.level.dimension() != this.level.dimension());
-                boolean tardisInterior = this.level.dimension().identifier().getPath().contains("tardis");
-                if (!crossDim) {
-                    // 同维度：主状态就是本维度的，值最准
-                    LevelRenderState mainState = mc.gameRenderer.gameRenderState().levelRenderState;
-                    cloudColor = mainState.cloudColor;
-                    cloudHeight = mainState.cloudHeight;
-                } else if (!tardisInterior) {
-                    // 跨维度且目标不是 TARDIS 内部 → 主世界兜底
-                    cloudColor = ARGB.color(255, 255, 255, 255);
-                    cloudHeight = 192.0F;
-                }
-                // 目标是 TARDIS 内部 → 保持 alpha 0，室内无云
-            }
-            this.renderState.cloudColor = cloudColor;
-            this.renderState.cloudHeight = cloudHeight;
             this.renderState.shouldResetSkyRenderer = false; // 防御（extractor 每帧会覆写）
 
             // ---- 3. extract 后只覆写投影（近平面已由 Frustum 钉在门平面上）----
@@ -359,12 +341,9 @@ public final class PortalDimRenderContext {
      */
     private void syncCloudTexture() {
         Minecraft mc = Minecraft.getInstance();
-        CloudRenderer portalClouds =
-                ((LevelRendererAccessor) this.levelRenderer).doctor_m$getCloudRenderer();
-        CloudRenderer mainClouds =
-                ((LevelRendererAccessor) mc.levelRenderer).doctor_m$getCloudRenderer();
-        CloudRenderer.TextureData mainTex =
-                ((CloudRendererAccessor) mainClouds).doctor_m$getTexture();
+        CloudRenderer portalClouds = ((LevelRendererAccessor) this.levelRenderer).doctor_m$getCloudRenderer();
+        CloudRenderer mainClouds = ((LevelRendererAccessor) mc.levelRenderer).doctor_m$getCloudRenderer();
+        CloudRenderer.TextureData mainTex = ((CloudRendererAccessor) mainClouds).doctor_m$getTexture();
         if (mainTex == null || mainTex == this.lastCloudTexture) return; // 没加载 / 已同步过
         ((CloudRendererAccessor) portalClouds).doctor_m$setTexture(mainTex);
         portalClouds.markForRebuild(); // public，直接调

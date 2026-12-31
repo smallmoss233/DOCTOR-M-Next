@@ -33,11 +33,13 @@ import net.minecraft.client.renderer.blockentity.BlockEntityRenderers;
 import net.minecraft.client.renderer.entity.EntityRenderers;
 import net.minecraft.resources.Identifier;
 
+import static doctor_m.DOCTOR_M.MOD_ID;
+
 public class DOCTOR_MClient implements ClientModInitializer {
 	@Override
 	public void onInitializeClient() {
 
-        BedrockCache.register(Identifier.fromNamespaceAndPath("doctor_m", "bedrock"));
+        BedrockCache.register(Identifier.fromNamespaceAndPath(MOD_ID, "bedrock"));
 
         TardisAppearancePlugin.register();
         TardisConsoleLoader.register();
@@ -105,15 +107,10 @@ public class DOCTOR_MClient implements ClientModInitializer {
             }
         });
 
-        // 区块写入节流：把一次维度切换涌来的几百个区块摊到多帧上写。
-        ClientTickEvents.END_CLIENT_TICK
-                .register(client -> StpClientState.tick());
+        ClientTickEvents.END_CLIENT_TICK.register(client -> StpClientState.tick());
 
-        // 控件动画索引：每 tick 重建一次，避免每帧遍历全世界实体。
-        ClientTickEvents.END_CLIENT_TICK
-                .register(client -> ConsoleAnimationController.tick(client));
+        ClientTickEvents.END_CLIENT_TICK.register(client -> ConsoleAnimationController.tick(client));
 
-        ClientPlayConnectionEvents.DISCONNECT.register(
-                (handler, client) -> StpClientState.clear());
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> StpClientState.clear());
 	}
 }

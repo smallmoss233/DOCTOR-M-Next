@@ -1,6 +1,6 @@
 package doctor_m.client.mixin.portal;
 
-import doctor_m.client.tardis.portal.PortalPassContext;
+import doctor_m.client.tardis.portal.PortalTarget;
 import net.minecraft.client.renderer.culling.Frustum;
 import org.joml.FrustumIntersection;
 import org.joml.Vector4f;
@@ -24,9 +24,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  * portal 视锥是钉洞斜投影视锥（m20/m21 非零），破坏了 vanilla「viewVector =
  * matrix^T * (0,0,1,0) 等于真实视线方向」的假设。offset 沿错误 viewVector
  * 倒退相机，把 camX 退到离真实虚拟相机很远的位置。后续 cubeInFrustum 用
- * 错误 camX 算相对坐标——近处区块相对位置变化最大，被错误剔除（用户实测
- * 「越远越近被剔除」）。{@link PortalPassContext#isActive()} 时直接 no-op。
- *
+ * 错误 camX 算相对坐标——近处区块相对位置变化最大，被错误剔除（用户实测*
  * <h2>日志策略</h2>
  * 迭代上限触发 = portal 斜投影下的常态降级（回滚坐标后正常继续渲染），
  * <b>静默处理，不打印</b>。仅守卫 0-3 命中（输入状态已损坏：cubeSize 非正 /
@@ -73,7 +71,7 @@ public class FrustumMixin {
         Frustum self = (Frustum) (Object) this;
 
         // ---- 守卫：portal 期间 no-op（剔除方向反转问题）----
-        if (PortalPassContext.isActive()) {
+        if (PortalTarget.active()) {
             cir.setReturnValue(self);
             return;
         }

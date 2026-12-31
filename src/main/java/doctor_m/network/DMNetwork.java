@@ -16,9 +16,12 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.Permissions;
 import net.minecraft.world.level.block.entity.BlockEntity;
+
+import static doctor_m.DOCTOR_M.MOD_ID;
+
 public final class DMNetwork {
     private DMNetwork() {}
-    private static final PayloadRegistrar REG = new PayloadRegistrar("doctor_m");
+    private static final PayloadRegistrar REG = new PayloadRegistrar(MOD_ID);
     /** UI 里点"应用" → C2S 提交。 */
     public static final CustomPacketPayload.Type<SetTardisAppearancePayload> SET_APPEARANCE = REG.c2s("set_appearance", SetTardisAppearancePayload.CODEC);
     /** 服务端指令 → S2C 打开 UI。 */
@@ -94,7 +97,6 @@ public final class DMNetwork {
         ServerLevel level = (ServerLevel) player.level();
         BlockEntity be = level.getBlockEntity(p.consolePos());
         if (!(be instanceof TardisConsoleBlockEntity console)) {
-            // 方块可能已被拆、或者客户端发得比方块加载早 —— 静默忽略
             return;
         }
         console.applyClientControls(p.entries());

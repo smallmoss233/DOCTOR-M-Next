@@ -9,13 +9,15 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.item.CreativeModeTab;
 import net.minecraft.world.item.ItemStack;
 
+import static doctor_m.DOCTOR_M.MOD_ID;
+
 public final class DMCreativeTabs {
 
     private DMCreativeTabs() {}
 
     public static final ResourceKey<CreativeModeTab> MAIN =
             ResourceKey.create(Registries.CREATIVE_MODE_TAB,
-                    Identifier.fromNamespaceAndPath("doctor_m", "main"));
+                    Identifier.fromNamespaceAndPath(MOD_ID, "main"));
 
     public static void register() {
         Registry.register(BuiltInRegistries.CREATIVE_MODE_TAB, MAIN,

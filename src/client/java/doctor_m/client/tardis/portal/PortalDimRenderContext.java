@@ -9,6 +9,7 @@ import doctor_m.client.mixin.accessor.CameraAccessor;
 import doctor_m.client.mixin.accessor.ClientLevelAccessor;
 import doctor_m.client.mixin.accessor.GameRendererAccessor;
 import doctor_m.client.mixin.accessor.LevelRendererAccessor;
+import doctor_m.client.mixin.accessor.LightmapRenderStateExtractorAccessor; // ★
 import doctor_m.client.mixin.accessor.MinecraftAccessor;
 import doctor_m.client.tardis.stp.StpClientState;
 import doctor_m.tardis.stp.StpConfig;
@@ -17,77 +18,59 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.particle.ParticleEngine;
 import net.minecraft.client.renderer.LevelRenderer;
+import net.minecraft.client.renderer.Lightmap;
+import net.minecraft.client.renderer.LightmapRenderStateExtractor;
 import net.minecraft.client.renderer.ProjectionMatrixBuffer;
 import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.renderer.extract.LevelExtractor;
 import net.minecraft.client.renderer.fog.FogRenderer;
+import net.minecraft.client.renderer.state.LightmapRenderState;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
+import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.util.Mth;
+import net.minecraft.world.attribute.EnvironmentAttributeProbe; // ★
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.material.FogType;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
+
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * per-维度 vanilla 渲染上下文：把「提取 → 状态 → 绘制」管线整个再实例化一份，
- * 对着 prepared ClientLevel 跑，输出进门户 FBO。
+ * per-维度 vanilla 渲染上下文：对 prepared ClientLevel 再跑一遍「提取 → 状态 → 绘制」，输出进门户 FBO。
  *
- * <p><b>时序契约</b>：本 pass 挂在 GameRenderer.extract HEAD，蹭脏共享
- * dispatcher / GlobalSettingsUniform / 投影 / fog 槽——vanilla 主流程随后全量重写，
- * 无需恢复。唯一例外是全局 {@code mc.particleEngine}（extractor 粒子段写死读它），
- * extract 窗口内临时换成池引擎，见 {@link #render}。
- * 读取的主相机 state 是上一帧的（裁剪滞后 1 帧，无感）。
- *
- * <p><b>隔离契约</b>：
  * <ul>
- * <li>levelRenderState —— 构造器烘进的是共享 state，accessor 覆写成独立实例；</li>
- * <li>ClientLevel.levelExtractor —— 脏标记路由过户到 extractor2，
- * <b>可逆</b>：vanilla 原值存 {@code vanillaExtractor}，{@link #close} 归还。
- * prepared level 会被 STP 提升为 mc.level，不还则主视角 section 全空；</li>
- * <li>资源池 / 雾 / 投影 UBO —— 全维度共享一份：产物都在 render() 内同步消费，
- * 无交叉窗口；帧间轮转由 {@link #endFrameAll} 每帧一次管理，close() 不碰；</li>
- * <li>lr2 的 viewArea —— invalidateCompiledGeometry 入口，随 extractor.setLevel 管。</li>
+ * <li>时序：GameRenderer.render HEAD；蹭脏共享 dispatcher / GlobalSettingsUniform / 投影 / fog 槽，
+ * vanilla 主流程随后全量重写。唯一例外是全局 mc.particleEngine，extract 窗口内临时换成池引擎。</li>
+ * <li>隔离：levelRenderState 独立实例；ClientLevel.levelExtractor 过户到本 extractor，可逆（{@link #close} 归还）。
+ * 资源池 / 雾 / 投影 UBO 全维度共享，产物都在 render() 内同步消费。</li>
+ * <li>天气回填：prepared level 不跑 tick()，雨/雷与天光亮度手动刷，属性 tick 缓存跟着失效。</li>
+ * <li>光照贴图：本类持独立 Lightmap + 自养 EnvironmentAttributeProbe，按门户位置取群系/环境属性
+ * （{@link #bakeLightmap}）；绑定靠 GameRendererMixin 拦 lightmap() / levelLightmap()。</li>
+ * <li>雾：门内区块只有预加载半径那么大，拿玩家视距算会先截断后雾化（黑带），池半径当视距。</li>
+ * <li>闸门：obtain 新建受闸门约束；真正要拦的是 ensureTargetBuffers 的纹理分配。</li>
+ * <li>SkyRenderer：构造时抓 mainRenderTarget() 引用，FBO 重建换对象就重置。</li>
+ * <li>线程：所有状态仅客户端主线程访问；CONTEXTS 用 ConcurrentHashMap 只是给未来异步化留的保险。</li>
  * </ul>
- *
- * <p><b>雾不变量</b>：vanilla 靠「fog end ≤ 渲染距离」埋住天空暗盘；门内区块只有
- * 预加载半径那么大，雾按客户端渲染距离算会先截断后雾化 → 门内黑带。
- * 本类把雾 end 夹到预加载半径以内，地形边缘永远先淡成雾色再截断。
- *
- * <p><b>拓扑假设（性能边界）</b>：每帧每个对侧维度至多一扇门请求。若未来多门
- * 引用同一维度，成本按门数线性增长（正确性不受影响），届时应在
- * PortalViewManager 侧按维度去重——那是调度层的职责，本类不做。
- *
- * <p><b>内存闸门契约</b>：{@link #obtain} 新建（整套 LevelRenderer + Extractor，
- * 主机侧大额分配）受闸门约束，干旱期返回 null 走冻结显示；复用不受限。
- * {@link #render} 入口再设一道——framegraph acquire（→ vkCreateImage）是历史
- * 崩溃现场，闸门必须离现场越近越好。
- *
- * <p><b>SkyRenderer target 契约</b>：SkyRenderer 构造时抓 {@code gameRenderer.mainRenderTarget()}
- * 对象引用，每次 render 动态调 {@code getColorTextureView()}。FBO 空闲销毁后重建 = 新
- * RenderTarget 对象，旧对象视图为 null → NPE。本类 {@link #lastRenderTarget} 追踪 target
- * 对象身份，换对象就无条件重置 SkyRenderer（{@link LevelRendererAccessor#doctor_m$setSkyRenderer}）。
- *
- * <p><b>线程契约</b>：所有状态仅客户端主线程访问。CONTEXTS 用
- * ConcurrentHashMap 只是给「维度切换错峰钩子」未来可能异步化留的零成本保险。
  */
 public final class PortalDimRenderContext {
 
-    // 全维度共享的帧级资源：安全性论证见类头隔离契约
+    /** 全维度共享的帧级资源：产物都在 render() 内同步消费，无交叉窗口 */
     private static final CrossFrameResourcePool SHARED_POOL = new CrossFrameResourcePool(2);
     private static final FogRenderer SHARED_FOG = new FogRenderer();
     private static final ProjectionMatrixBuffer SHARED_PROJECTION = new ProjectionMatrixBuffer("Tardis Portal Projection");
     private static final Map<ResourceKey<Level>, PortalDimRenderContext> CONTEXTS = new ConcurrentHashMap<>();
 
-    /** STP 预加载半径（chunk）。门内世界的「渲染距离」；若预加载半径有配置项，改为读配置 */
+    /** 门内「视距」= 预加载半径（chunk）；有配置项的话改为读配置 */
     private static final int PORTAL_CHUNK_RADIUS = 8;
     private static final float LOADED_RADIUS = PORTAL_CHUNK_RADIUS * 16.0F;
-    /** 雾带钉在加载半径末端：中近景通透，地形边缘先雾化再截断 */
-    private static final float FOG_START_FACTOR = 0.88F;
+    /** vanilla 远平面正好压在视距×16 上，收 1% 让雾在预载边界前合拢 */
     private static final float FOG_END_FACTOR = 0.99F;
+    /** TARDIS 内饰雾起点 */
+    private static final float FOG_START_FACTOR = 0.88F;
 
     /** 池条目没了（过期 / 穿门消耗）→ 上下文跟着走 */
     public static void retainOnlyLive() {
@@ -98,32 +81,24 @@ public final class PortalDimRenderContext {
         });
     }
 
-    /**
-     * 立刻弃掉指定维度的上下文，不等 retainOnlyLive 或池过期。
-     * 调用方：consumePreparedLevel 交接前（close 内含 extractor 归还，必须同步跑在
-     * 交接路径上）；维度切换错峰钩子（峰值窗口放血）。释放永远允许，不受闸门约束。
-     */
+    /** 立刻弃掉指定维度的上下文，不等池过期（close 内含 extractor 归还，必须同步跑在交接路径上）。 */
     public static void closeFor(ResourceKey<Level> key) {
         PortalDimRenderContext ctx = CONTEXTS.remove(key);
         if (ctx != null) ctx.close();
     }
 
-    /**
-     * 每帧一次（renderOffscreenPass 末尾）：共享池代际轮转 + fog UBO 环复位。
-     * 绝不能每门调一次——代际转太快会销毁仍在飞行中的帧资源。
-     * 干旱帧照常调用：干旱前获取的帧资源按正常节奏释放，这正是放血。
-     */
+    /** 每帧一次（renderOffscreenPass 末尾）：共享池代际轮转 + fog UBO 环复位。 */
     public static void endFrameAll() {
         SHARED_POOL.endFrame();
         SHARED_FOG.endFrame();
     }
 
-    /** 复用既有实例零分配；新建过闸门。@return null = 干旱期拒绝新建 */
+    /** 复用零分配；新建过闸门。@return null = 干旱期拒绝新建 */
     public static PortalDimRenderContext obtain(ClientLevel prepared) {
         ResourceKey<Level> key = prepared.dimension();
         PortalDimRenderContext ctx = CONTEXTS.get(key);
         if (ctx != null && ctx.level != prepared) {
-            // 池换血（同维度重建）→ 旧上下文钉着已换掉的 ClientLevel，先关掉放血
+            // 池换血（同维度重建）→ 旧上下文钉着已换掉的 ClientLevel，先关掉
             ctx.close();
             CONTEXTS.remove(key);
             ctx = null;
@@ -137,31 +112,34 @@ public final class PortalDimRenderContext {
 
     // ---- 实例 ----
     final ClientLevel level;
-    final LevelRenderer levelRenderer;      // lr2
-    final LevelExtractor extractor;         // extractor2
+    final LevelRenderer levelRenderer;       // lr2
+    final LevelExtractor extractor;          // extractor2
     final LevelRenderState renderState;     // state2
     final Camera camera;                    // cam2
-    private int lastWidth = -1, lastHeight = -1;
-    /**
-     * 上次用的 RenderTarget 对象引用。SkyRenderer 构造时抓的就是它，
-     * FBO 空闲销毁后重建会换对象 → SkyRenderer 攥着旧对象 → getColorTextureView() 返回 null。
-     * 换对象就必须重置 SkyRenderer。
-     */
-    private RenderTarget lastRenderTarget;
-    private final LevelExtractor vanillaExtractor;
+    /** 门户自己的 16×16 光照贴图（独立 GpuTexture，在 obtain 的闸门之下分配） */
+    final Lightmap lightmap;
+    /** 按 prepared level 提取的光照因子 */
+    final LightmapRenderState lightmapState;
+    /** 复用 vanilla 的提取逻辑；独立实例——内部缓存若两套 level 共用会互相打架 */
+    final LightmapRenderStateExtractor lightmapExtractor;
+    /** ★ 门户自养的环境属性探针：提取器经 CameraMixin 读它，主相机不必被劫持 */
+    private final EnvironmentAttributeProbe attributeProbe = new EnvironmentAttributeProbe();
 
-    /** getViewRotationMatrix 的复用槽：Frustum 构造即消费，读方（extract）返回前同步跑完，跨门复用安全 */
+    private int lastWidth = -1, lastHeight = -1;
+    /** 上次用的 RenderTarget 对象引用。SkyRenderer 构造时抓的就是它，FBO 重建换对象后旧视图为 null → NPE */
+    private RenderTarget lastRenderTarget;
+    /** vanilla 原始 extractor，close() 归还 */
+    private final LevelExtractor vanillaExtractor;
+    /** getViewRotationMatrix 的复用槽：Frustum 构造即消费，读方返回前同步跑完 */
     private final Matrix4f scratchViewRot = new Matrix4f();
 
     private PortalDimRenderContext(ClientLevel prepared) {
         Minecraft mc = Minecraft.getInstance();
         this.level = prepared;
         this.renderState = new LevelRenderState();
-
         this.levelRenderer = new LevelRenderer(
-                mc.getEntityRenderDispatcher(), mc.getBlockEntityRenderDispatcher(),
-                mc.getModelManager(), mc.getTextureManager(), mc.getAtlasManager(),
-                mc.getShaderManager(), mc.gameRenderer, 320, 240);
+                mc.getEntityRenderDispatcher(), mc.getBlockEntityRenderDispatcher(), mc.getModelManager(),
+                mc.getTextureManager(), mc.getAtlasManager(), mc.getShaderManager(), mc.gameRenderer, 320, 240);
         ((LevelRendererAccessor) this.levelRenderer).doctor_m$setLevelRenderState(this.renderState);
 
         // 先建相机——invalidateCompiledGeometry 需要它做初始 reposition
@@ -169,7 +147,6 @@ public final class PortalDimRenderContext {
         this.camera.setLevel(prepared);
         this.camera.setEntity(mc.player);
         ((CameraAccessor) this.camera).doctor_m$setInitialized(true);
-
         this.levelRenderer.invalidateCompiledGeometry(prepared, mc.options, this.camera, mc.getBlockColors());
 
         this.extractor = new LevelExtractor(mc, this.renderState, this.levelRenderer);
@@ -179,24 +156,23 @@ public final class PortalDimRenderContext {
         // 脏标记路由过户（可逆：close() 归还 vanillaExtractor）
         this.vanillaExtractor = ((ClientLevelAccessor) prepared).doctor_m$getLevelExtractor();
         ((ClientLevelAccessor) prepared).doctor_m$setLevelExtractor(this.extractor);
+
+        // 光照贴图三件套：纹理 / 因子 / 提取器
+        this.lightmap = new Lightmap();
+        this.lightmapState = new LightmapRenderState();
+        this.lightmapExtractor = new LightmapRenderStateExtractor(mc.gameRenderer, mc);
     }
 
     /**
-     * 单帧渲染进门户 FBO。
+     * 单帧渲染进门户 FBO。调用方必须先调 {@link CommitGate#beginFrame()}（每帧一次）。
      *
-     * <p>调用契约：调用方必须先调 {@link CommitGate#beginFrame()}（每帧一次），
-     * 入口保险带读的是推进后的状态。
-     *
-     * <p>视锥有效性保险带：{@code frustum.valid=false} 时投影矩阵是单位阵占位，
-     * 喂给 vanilla Frustum 会让 offsetToFullyIncludeCameraCube 迭代永不收敛 →
-     * 渲染线程活锁（RUNNABLE 空转、无异常无日志）。矩阵有三个消费点
-     * （剔除锥 / cs.projectionMatrix / 投影 UBO），入口拦一次全覆盖。
-     *
-     * @return false = 闸门拒绘或视锥无效；调用方保持冻结显示（quadVp 不更新，
-     *         与上帧 FBO 自洽）。所有保险带都在状态改写之前早退。
+     * @return false = 目标缓冲不可用或视锥无效，调用方保持冻结显示（quadVp 不更新，与上帧 FBO 自洽）。
+     * frustum.valid=false 时投影矩阵是单位阵占位，喂给 vanilla Frustum 会让 offsetToFullyIncludeCameraCube
+     * 迭代永不收敛（渲染线程活锁，无异常无日志）；矩阵有三个消费点（剔除锥 / cs.projectionMatrix / 投影 UBO），
+     * 入口拦一次全覆盖。
      */
-    public boolean render(PortalCamera portalCam, PortalCamera.Frustum frustum, RenderTarget target, int width, int height, CameraRenderState mainCamera) {
-        if (!CommitGate.allowHeavyWork()) return false;
+    public boolean render(PortalCamera portalCam, PortalCamera.Frustum frustum, RenderTarget target,
+                          int width, int height, CameraRenderState mainCamera) {
         if (frustum == null || !frustum.valid) return false;
         if (!isProjectionReasonable(frustum.projectionMatrix)) return false;
         if (!isVecFinite(portalCam.position)) return false;
@@ -230,7 +206,7 @@ public final class PortalDimRenderContext {
         camAcc.doctor_m$setPosition(portalCam.position.x, portalCam.position.y, portalCam.position.z);
         camAcc.doctor_m$setRotation(yRot, xRot);
         camAcc.doctor_m$setDepthFar(mainCamera.depthFar);
-        this.camera.tick();
+        this.camera.tick(); // 门户相机自己的探针按门户位置刷——下面 setupFog 要读它
         camAcc.doctor_m$getProjection().setupPerspective(
                 0.05F, mainCamera.depthFar, mc.options.fov().get().floatValue(), width, height);
 
@@ -240,13 +216,23 @@ public final class PortalDimRenderContext {
         cull.prepare(portalCam.position.x, portalCam.position.y, portalCam.position.z);
         camAcc.doctor_m$setCullFrustum(cull);
 
-        PortalPassContext.push();
-        try {
+        // ---- 1.7 天气回填（必须在 extract 前）----
+        // 天光亮度是缓存量（ClientLevel 构造器和 tick() 开头都刷它），prepared 不跑 tick() → setRainLevel 后手动刷；
+        // 属性缓存跟着失效——SKY_LIGHT_FACTOR 从它派生，不失效提取器读到的还是旧雨。
+        Identifier dimId = this.level.dimension().identifier();
+        this.level.setRainLevel(StpClientState.rainStrengthFor(dimId));
+        this.level.setThunderLevel(StpClientState.thunderStrengthFor(dimId));
+        this.level.updateSkyBrightness();
+        this.level.environmentAttributes().invalidateTickCache();
+
+        // PortalTarget 作用域从 extract 开到绘制结束：FrustumMixin 的 offset no-op、
+        // mainRenderTarget() 重定向、lightmap() 重定向共用这段窗口
+        try (PortalTarget.Scope ignored = PortalTarget.open(target, this.lightmap.getTextureView())) {
+
             // ---- 2. 提取 ----
             this.camera.extractRenderState(this.renderState.cameraRenderState, deltaTracker);
 
-            // extractor 粒子段写死读全局 mc.particleEngine：窗口内换成池引擎，
-            // 主引擎全程不被门户 pass 触碰，同帧主粒子提取才不空
+            // extractor 粒子段写死读全局 mc.particleEngine：窗口内换成池引擎，同帧主粒子提取才不空
             ParticleEngine poolEngine = StpClientState.poolParticleEngineFor(this.level);
             ParticleEngine savedEngine = mc.particleEngine;
             if (poolEngine != null) {
@@ -260,19 +246,23 @@ public final class PortalDimRenderContext {
                 }
             }
 
-            // ---- 3. extract 后只覆写投影（oblique 近平面钉在门洞上）----
+            // ---- 3. extract 后只覆写投影（近平面已由 Frustum 钉在门平面上）----
             CameraRenderState cs = this.renderState.cameraRenderState;
             cs.projectionMatrix.set(frustum.projectionMatrix);
 
-            // ---- 4. 雾 ----
+            // ---- 4. 雾：池半径当视距，其余全按 vanilla ----
             cs.fogType = this.camera.getFluidInCamera();
-            cs.fogData = SHARED_FOG.setupFog(this.camera, mc.options.getEffectiveRenderDistance(), deltaTracker, 0.0F, this.level);
-            // 流体雾例外：水下/岩浆雾是 vanilla 短距雾，别覆盖
+            cs.fogData = SHARED_FOG.setupFog(this.camera, PORTAL_CHUNK_RADIUS, deltaTracker, 0.0F, this.level);
             if (cs.fogType == FogType.NONE) {
-                cs.fogData.environmentalStart = LOADED_RADIUS * FOG_START_FACTOR;
-                cs.fogData.environmentalEnd = LOADED_RADIUS * FOG_END_FACTOR;
+                // 雾尾不能越过预载边界，否则边界外的虚空先露出来。等比缩 start 保雾形不变。
+                float cap = LOADED_RADIUS * FOG_END_FACTOR;
+                if (cs.fogData.environmentalEnd > cap) {
+                    float k = cap / cs.fogData.environmentalEnd;
+                    cs.fogData.environmentalStart *= k;
+                    cs.fogData.environmentalEnd = cap;
+                }
             }
-            // TARDIS 维度兜底：室内暗色 + 远距淡出
+            // TARDIS 维度兜底：室内暗色 + 远距淡出（藏房间边界，不是天气）
             if (this.level.dimension().identifier().getPath().contains("tardis")) {
                 cs.fogData.color.set(0.1f, 0.1f, 0.15f, 1.0f);
                 if (cs.fogType == FogType.NONE) {
@@ -287,28 +277,55 @@ public final class PortalDimRenderContext {
             ((GameRendererAccessor) mc.gameRenderer).doctor_m$getGlobalSettingsUniform().update(
                     width, height, 0.75D, dayTime, partialTick, 0, portalCam.position, false);
 
+            // ---- 5.5 光照贴图：必须在 levelRenderer.render 之前 ----
+            this.bakeLightmap(portalCam.position);
+
             // ---- 6. 绘制：窗口内读到的投影就是门户矩阵 ----
             SHARED_FOG.updateBuffer(cs.fogData);
             GpuBufferSlice terrainFog = SHARED_FOG.getBuffer(FogRenderer.FogMode.WORLD);
             RenderSystem.setShaderFog(terrainFog);
-            PortalTarget.push(target);
-            try {
-                RenderSystem.setProjectionMatrix(
-                        SHARED_PROJECTION.getBuffer(frustum.projectionMatrix), ProjectionType.PERSPECTIVE);
-                this.levelRenderer.render(
-                        SHARED_POOL, false, cs, terrainFog, cs.fogData.color, true, false);
-            } finally {
-                PortalTarget.pop();
-            }
-        } finally {
-            PortalPassContext.pop();
+            RenderSystem.setProjectionMatrix(
+                    SHARED_PROJECTION.getBuffer(frustum.projectionMatrix), ProjectionType.PERSPECTIVE);
+            this.levelRenderer.render(
+                    SHARED_POOL, false, cs, terrainFog, cs.fogData.color, true, false);
         }
         return true;
     }
 
-    /** m00/m11 上限 1e7：m00 = 2·near/spanW，远距离时 near 可达 1000+，
-     * 正常视锥也会超 1000（原阈值会把远处门景误判为退化）。1e7 对应视锥角
-     * 2e-7 rad，仍是针尖量级，正常场景不触发 */
+    /**
+     * 按 prepared level 烘光照贴图。
+     *
+     * <p>★ 不碰主相机：提取器写死读 {@code mainCamera().attributeProbe()}，这里由 CameraMixin 换成门户自养探针。
+     * 探针喂 (prepared level, 门户位置)——不换位置，TARDIS 的暗天光色会被未加载区块回落出的 PLAINS
+     * 默认白替代，门内泛白。夜视/黑暗/gamma 仍读 mc.player/options：人看门，效果跟人走。
+     *
+     * <p>★ {@code needsUpdate} 必须显式置 true：私有 extractor 实例从没被 vanilla 的
+     * {@code GameRenderer.tick()} 调过，{@code extract()} 头一行就把它拷给 renderState 并整块跳过计算。
+     *
+     * <p>探针 tick 里的 GaussianSampler 群系采样是每帧每门一次（vanilla 每 tick 一次）。
+     * profile 有压力时改成「每 game tick 一次 + 位置变化超 0.5 格才重采」。
+     */
+    private void bakeLightmap(Vec3 portalPos) {
+        Minecraft mc = Minecraft.getInstance();
+        ClientLevel savedLevel = mc.level;
+        try {
+            mc.level = this.level;                             // 提取器还要读 endFlashState / gui
+            this.attributeProbe.tick(this.level, portalPos);   // ★ 群系采样
+            ((LightmapRenderStateExtractorAccessor) this.lightmapExtractor)
+                    .doctor_m$setNeedsUpdate(true);            // ★ 让 extract 真算
+            PortalTarget.pushProbe(this.attributeProbe);      // ★ CameraMixin 接管 mainCamera().attributeProbe()
+            try {
+                this.lightmapExtractor.extract(this.lightmapState, 1.0F);
+            } finally {
+                PortalTarget.popProbe();
+            }
+        } finally {
+            mc.level = savedLevel;
+        }
+        this.lightmap.render(this.lightmapState);
+    }
+
+    /** m00/m11 上限 1e7：m00 = 2·near/spanW，远距离时 near 可达 1000+，正常视锥也会超 1000。1e7 对应视锥角 2e-7 rad。 */
     private static boolean isProjectionReasonable(Matrix4f m) {
         if (m == null || !isFinite(m)) return false;
         return Math.abs(m.m00()) < 1.0e7f && Math.abs(m.m11()) < 1.0e7f;
@@ -332,34 +349,35 @@ public final class PortalDimRenderContext {
                 ((ClientLevelAccessor) this.level).doctor_m$setLevelExtractor(this.vanillaExtractor);
             }
         } catch (Throwable t) {
-            StpConfig.warn("portal ctx close: failed to restore vanilla extractor on {}",
-                    this.level.dimension().identifier(), t);
+            StpConfig.warn("portal ctx close: failed to restore vanilla extractor on {}", this.level.dimension().identifier(), t);
         }
-
         try {
             this.levelRenderer.close();
         } catch (Throwable t) {
             StpConfig.warn("portal ctx close: levelRenderer.close failed", t);
         }
         try {
+            this.lightmap.close();
+        } catch (Throwable t) {
+            StpConfig.warn("portal ctx close: lightmap.close failed", t);
+        }
+        try {
             ((LevelRendererAccessor) this.levelRenderer).doctor_m$setSkyRenderer(null);
         } catch (Throwable t) {
             StpConfig.warn("portal ctx close: failed to drop sky renderer", t);
         }
+        this.attributeProbe.reset();   // ★
         this.lastRenderTarget = null;
     }
 
-    /** 上次目标无效告警时刻——每秒最多一条，避免每帧刷屏 */
+    /** 上次目标无效告警时刻——每秒最多一条 */
     private static volatile long lastBadTargetWarnMs;
 
-    /**
-     * 目标保险带：颜色/深度纹理 view 为 null 就别喂 LevelRenderer——帧图 importExternal 把 null 原样导进去，
-     * SkyRenderer 第一个 createRenderPass 就 NPE（"colorTexture is null"，天空只是第一个摸它的）。
-     * 没纹理 = 0 尺寸 / 销毁后没重建 / 分配失败：先按当前尺寸重建一次，还不行就本帧不渲（调用方保持冻结显示）。
-     */
+    /** 目标保险带：颜色/深度纹理 view 为 null 就别喂 LevelRenderer。先按当前尺寸重建一次，还不行就本帧不渲。 */
     private static boolean ensureTargetBuffers(RenderTarget target, int width, int height) {
         if (target == null || width <= 0 || height <= 0) return false;
         if (hasViews(target)) return true;
+        if (!CommitGate.allowHeavyWork()) return false;
         long now = System.currentTimeMillis();
         if (now - lastBadTargetWarnMs > 1000L) {
             lastBadTargetWarnMs = now;

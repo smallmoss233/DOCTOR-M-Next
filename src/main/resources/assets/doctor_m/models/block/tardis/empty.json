@@ -1,0 +1,8 @@
+{
+  "textures": {
+    "particle": {
+      "sprite": "minecraft:block/stone",
+      "force_translucent": true
+    }
+  }
+}

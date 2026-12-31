@@ -13,6 +13,8 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.MobCategory;
 
+import static doctor_m.DOCTOR_M.MOD_ID;
+
 /**
  * DM3 的实体类型注册。
  *
@@ -33,7 +35,7 @@ public final class DMEntityTypes {
      * <p>{@code sized(0.1f, 0.1f)} 只是<b>初始尺寸</b>——运行时
      * {@link ConsoleControlEntity#applyBounds} 会把碰撞箱改成布局算出的 AABB。
      */
-    public static final EntityType<ConsoleControlEntity> CONSOLE_CONTROL = AutoRegister.entity("doctor_m", "console_control", EntityType.Builder
+    public static final EntityType<ConsoleControlEntity> CONSOLE_CONTROL = AutoRegister.entity(MOD_ID, "console_control", EntityType.Builder
             .<ConsoleControlEntity>of(
                     (type, level) -> new ConsoleControlEntity(type, level),
                     MobCategory.MISC)
@@ -42,7 +44,7 @@ public final class DMEntityTypes {
             .fireImmune() // 不受火焰伤害
             .build(ResourceKey.create(
                     Registries.ENTITY_TYPE,
-                    Identifier.fromNamespaceAndPath("doctor_m", "console_control"))));
+                    Identifier.fromNamespaceAndPath(MOD_ID, "console_control"))));
 
     // =========================================================
     // 实体外壳（坠落用）
@@ -71,20 +73,20 @@ public final class DMEntityTypes {
      * （我们没写死亡回调，烧没 = 丢整个 TARDIS 入口）。
      */
     public static final EntityType<FallingTardisExteriorEntity> FALLING_TARDIS = AutoRegister.entity(
-            "doctor_m", "falling_tardis",
+            MOD_ID, "falling_tardis",
             EntityType.Builder
                     .<FallingTardisExteriorEntity>of(FallingTardisExteriorEntity::new, MobCategory.MISC)
                     .sized(0.98f, 1.96f) // 2 格高：1 格缝挤不进去，会卡在缝上
                     .noSummon()
                     .fireImmune() // 岩浆保险：烧没 = 丢整个 TARDIS 入口
-                    .build(ResourceKey.create(Registries.ENTITY_TYPE, Identifier.fromNamespaceAndPath("doctor_m", "falling_tardis"))));
+                    .build(ResourceKey.create(Registries.ENTITY_TYPE, Identifier.fromNamespaceAndPath(MOD_ID, "falling_tardis"))));
 
     // =========================================================
     // RWF实体
     // =========================================================
 
     public static final EntityType<RwfTardisEntity> RWF_TARDIS = AutoRegister.entity(
-            "doctor_m", "rwf_tardis",
+            MOD_ID, "rwf_tardis",
             EntityType.Builder.<RwfTardisEntity>of(RwfTardisEntity::new, MobCategory.MISC)
                     .sized(0.98f, 1.96f)
                     .noSummon()
@@ -92,7 +94,7 @@ public final class DMEntityTypes {
                     .clientTrackingRange(256)
                     .updateInterval(3)
                     .build(ResourceKey.create(Registries.ENTITY_TYPE,
-                            Identifier.fromNamespaceAndPath("doctor_m", "rwf_tardis"))));
+                            Identifier.fromNamespaceAndPath(MOD_ID, "rwf_tardis"))));
 
     // =========================================================
     // 注册入口

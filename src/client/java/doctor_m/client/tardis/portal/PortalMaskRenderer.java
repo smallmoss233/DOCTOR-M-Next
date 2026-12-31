@@ -15,6 +15,7 @@ import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
 import org.joml.Vector4f;
+
 import java.util.Collection;
 
 /**
@@ -32,6 +33,9 @@ public class PortalMaskRenderer {
     private static final Vector3f ZERO_LIGHT = new Vector3f(0, 0, 0);
     private static final Matrix4f IDENTITY = new Matrix4f();
 
+    /** VBO usage 位：32 | 8 | 2 = vanilla 建 VBO 用的同一组（VERTEX | INDEX | UNIFORM） */
+    private static final int VBO_USAGE = 32 | 8 | 2;
+
     public static void renderMask(RenderPass pass, CameraRenderState camera) {
         Collection<PortalDoorHole.DoorHole> holes = PortalViewManager.get().getActiveHoles();
         if (holes.isEmpty()) {
@@ -47,14 +51,11 @@ public class PortalMaskRenderer {
             quadCount = holes.size();
         }
         if (buffer == null) return;
-
         pass.setPipeline(RenderSystem.getCompiledPipeline(RenderPipelines.WATER_MASK));
-
         Matrix4f camMat = new Matrix4f(camera.viewRotationMatrix);
         camMat.translate((float) -camera.pos.x, (float) -camera.pos.y, (float) -camera.pos.z);
         var transform = RenderSystem.getDynamicUniforms().writeTransform(camMat, QUAD_COLOR, ZERO_LIGHT, IDENTITY);
         pass.setUniform("DynamicTransforms", transform);
-
         pass.setVertexBuffer(0, buffer.slice());
         var autoIndices = RenderSystem.getSequentialBuffer(PrimitiveTopology.QUADS);
         pass.setIndexBuffer(autoIndices.getBuffer(quadCount * 4), autoIndices.type());
@@ -75,7 +76,7 @@ public class PortalMaskRenderer {
             if (meshData == null) return null;
             try {
                 GpuBuffer buf = RenderSystem.getDevice().createBuffer(
-                        () -> "portal_mask_vbo", 32 | 8 | 2, meshData.vertexBuffer().remaining());
+                        () -> "portal_mask_vbo", VBO_USAGE, meshData.vertexBuffer().remaining());
                 try (var view = buf.map(false, true)) {
                     var src = meshData.vertexBuffer();
                     src.position(0);

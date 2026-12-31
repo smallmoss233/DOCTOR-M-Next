@@ -48,6 +48,8 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.function.Consumer;
 
+import static doctor_m.DOCTOR_M.MOD_ID;
+
 /**
  * RWF（真实世界飞行）骑乘实体：创造飞行同款手感 + 大惯性，客户端权威（马同款管道）。
  *
@@ -120,7 +122,7 @@ public class RwfTardisEntity extends Entity implements TardisExteriorCarrier {
 
     // ---- 撞大运咯（服务端判定）----
     public static final ResourceKey<DamageType> DAMAGE_RWF_RAM = ResourceKey.create(
-            Registries.DAMAGE_TYPE, Identifier.fromNamespaceAndPath("doctor_m", "rwf_ram"));
+            Registries.DAMAGE_TYPE, Identifier.fromNamespaceAndPath(MOD_ID, "rwf_ram"));
     private static final float RAM_MIN_SPEED = 1.0F;         // 格/tick；1 档满速 1.4 够用
     private static final float RAM_BASE_DAMAGE = 6.0F;        // 门槛速度 3 颗心
     private static final float RAM_DAMAGE_PER_SPEED = 8.0F;   // 每 +1 格/tick 再 +4 颗心

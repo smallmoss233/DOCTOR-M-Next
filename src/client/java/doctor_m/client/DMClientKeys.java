@@ -5,6 +5,8 @@ import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.resources.Identifier;
 
+import static doctor_m.DOCTOR_M.MOD_ID;
+
 /** RWF 飞行按键（ghostrunner 同款注册）。默认 R 加档 / V 减档，控制设置里可改。 */
 public final class DMClientKeys {
 
@@ -20,7 +22,7 @@ public final class DMClientKeys {
 
     public static void register() {
         KeyMapping.Category CATEGORY = KeyMapping.Category.register(
-                Identifier.fromNamespaceAndPath("doctor_m", "next"));
+                Identifier.fromNamespaceAndPath(MOD_ID, "next"));
 
         RWF_THROTTLE_UP = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.doctor_m.rwf_throttle_up",

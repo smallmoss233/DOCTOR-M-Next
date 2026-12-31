@@ -15,14 +15,16 @@ import net.minecraft.world.level.Level;
 
 import java.util.*;
 
+import static doctor_m.DOCTOR_M.MOD_ID;
+
 public final class TardisData {
 
     /** 默认外观 ID。 */
     public static final Identifier DEFAULT_APPEARANCE =
-            Identifier.fromNamespaceAndPath("doctor_m", "tt_capsule");
+            Identifier.fromNamespaceAndPath(MOD_ID, "tt_capsule");
     /** 默认内饰 ID。 */
     public static final Identifier DEFAULT_INTERIOR =
-            Identifier.fromNamespaceAndPath("doctor_m", "classic_interior");
+            Identifier.fromNamespaceAndPath(MOD_ID, "classic_interior");
 
     private final UUID id;
     private final UUID owner;

@@ -14,7 +14,7 @@ package doctor_m.tardis.console.control;
  *
  * <h2>id 与骨骼名</h2>
  * {@code id} 是 {@code ctrl_<id>} 的后缀：{@code "throttle"} 对应骨骼
- * {@code ctrl_throttle}。见 {@link ConsoleBoneMatcher}。
+ * {@code ctrl_throttle}。
  */
 public final class ControlType {
 

@@ -73,7 +73,7 @@ public final class CommitGate {
             forcedLatch = true;
             if (now - lastTimeoutLogMs >= LOG_INTERVAL_MS) {
                 lastTimeoutLogMs = now;
-                StpConfig.warn("[commit gate] timeout after {}ms at {}MB — forcing one frame. 若随后崩溃：池子是被其它进程吃干的，不是本 mod", maxDeferMs, availMb);
+                StpConfig.warn("[commit gate] timeout after {}ms at {}MB — forcing one frame.", maxDeferMs, availMb);
             }
             // 放行只管本帧；持续干旱下退化为每 maxDeferMs 强推一帧的脉冲模式
         }

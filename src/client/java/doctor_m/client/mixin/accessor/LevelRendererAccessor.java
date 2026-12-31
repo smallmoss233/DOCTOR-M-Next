@@ -1,5 +1,6 @@
 package doctor_m.client.mixin.accessor;
 
+import net.minecraft.client.renderer.CloudRenderer;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.SkyRenderer;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
@@ -19,4 +20,7 @@ public interface LevelRendererAccessor {
     /** FBO resize 后置 null，让 addSkyPass 按新尺寸重建。 */
     @Accessor("skyRenderer")
     void doctor_m$setSkyRenderer(@Nullable SkyRenderer renderer);
+
+    @Accessor("cloudRenderer")
+    CloudRenderer doctor_m$getCloudRenderer();
 }

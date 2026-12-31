@@ -1,7 +1,7 @@
 {
   "textures": {
     "particle": {
-      "sprite": "minecraft:block/stone",
+      "sprite": "minecraft:block/white_wool",
       "force_translucent": true
     }
   }

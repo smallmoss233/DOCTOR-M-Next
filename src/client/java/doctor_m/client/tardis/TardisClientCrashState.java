@@ -1,6 +1,6 @@
 package doctor_m.client.tardis;
 
-import doctor_m.tardis.console.control.ConsoleControlEntity;
+import doctor_m.tardis.entities.ConsoleControlEntity;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.world.entity.Entity;

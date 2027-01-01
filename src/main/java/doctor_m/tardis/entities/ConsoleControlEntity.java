@@ -1,9 +1,14 @@
-package doctor_m.tardis.console.control;
+package doctor_m.tardis.entities;
 
 import doctor_m.block.entity.TardisConsoleBlockEntity;
 import doctor_m.register.DMEntityTypes;
 import doctor_m.tardis.TardisManager;
-import doctor_m.tardis.console.ConsoleControlLayout;
+import doctor_m.tardis.console.control.Click.ConsoleControlLayout;
+import doctor_m.tardis.console.control.*;
+import doctor_m.tardis.console.control.handler.ClickType;
+import doctor_m.tardis.console.control.handler.ConsoleControlHandler;
+import doctor_m.tardis.console.control.handler.ControlBehavior;
+import doctor_m.tardis.console.control.handler.TierMode;
 import doctor_m.tardis.data.TardisData;
 import doctor_m.tardis.data.TardisState;
 import net.minecraft.core.BlockPos;
@@ -42,11 +47,21 @@ import java.util.UUID;
  * 同一 TARDIS 内所有控制台的同类控件共享一份档位（存在 {@code TardisData}）。
  * 实体上的 tier/target_time 只服务于客户端动画对位：
  * <ul>
- *   <li>操作某台控制台 → {@code TardisManager#setControlTier} 写表并广播，
- *       所有同类型实体 {@link #applyTier}</li>
- *   <li>实体生成后第一个 tick → {@link #syncFromTardis} 自动对位，
- *       新控制台因此无需任何额外配置就与其它控制台状态一致</li>
+ * <li>操作某台控制台 → {@code TardisManager#setControlTier} 写表并广播，
+ * 所有同类型实体 {@link #applyTier}</li>
+ * <li>实体生成后第一个 tick → {@link #syncFromTardis} 自动对位，
+ * 新控制台因此无需任何额外配置就与其它控制台状态一致</li>
  * </ul>
+ *
+ * <h2>★ 1 档 = 脉冲（框架级规则）</h2>
+ * 框架只在"档位变了"时才调 {@code ControlBehavior#onTierChanged}。1 档控件（CLAMP 或任何模式）
+ * 档位永远不变 → <b>点了永远不触发</b>，表现为"点了没反应、动作栏也不弹"。
+ * 所以声明 1 档一律视为"脉冲式按钮"，在 {@link #setControlConfig} 里归一化成
+ * {@value #PULSE_TIERS} 档 CYCLE：0↔1 来回翻，保证每次点击都产生一次变化去触发行为。
+ * <b>行为内部不读 oldTier/newTier</b>（方向靠 {@code click}，状态靠 TardisData），
+ * 2 档纯粹是触发器，不是给玩法设上限。
+ * <br>副作用：动画目标时间会在两档之间交替（和坐标控件一致）。想视觉不动，
+ * 在客户端布局里给该控件配两档同一个 targetTime 即可。
  *
  * <h2>consolePos 必须走 DataTracker</h2>
  * 客户端的动画控制器需要按 {@code consolePos} 把控件实体跟控制台 BE 关联，
@@ -58,44 +73,31 @@ public class ConsoleControlEntity extends Entity {
     /** 控制台 BE 存活检查的间隔（tick）。没必要每 tick 都查方块实体。 */
     private static final int CONSOLE_CHECK_INTERVAL = 20;
 
-    // =========================================================
-    //                      同步字段
-    // =========================================================
+    /** ★ 脉冲归一化后的档数：2 档 CYCLE，保证每次点击都产生一次档位变化。 */
+    private static final int PULSE_TIERS = 2;
 
-    private static final EntityDataAccessor<String> DATA_CONTROL_TYPE =
-            SynchedEntityData.defineId(ConsoleControlEntity.class, EntityDataSerializers.STRING);
-    private static final EntityDataAccessor<String> DATA_BONE_NAME =
-            SynchedEntityData.defineId(ConsoleControlEntity.class, EntityDataSerializers.STRING);
-    private static final EntityDataAccessor<Integer> DATA_TIER =
-            SynchedEntityData.defineId(ConsoleControlEntity.class, EntityDataSerializers.INT);
-    private static final EntityDataAccessor<Float> DATA_TARGET_TIME =
-            SynchedEntityData.defineId(ConsoleControlEntity.class, EntityDataSerializers.FLOAT);
-    private static final EntityDataAccessor<Integer> DATA_TIERS =
-            SynchedEntityData.defineId(ConsoleControlEntity.class, EntityDataSerializers.INT);
-    private static final EntityDataAccessor<Float> DATA_DURATION =
-            SynchedEntityData.defineId(ConsoleControlEntity.class, EntityDataSerializers.FLOAT);
-    private static final EntityDataAccessor<String> DATA_TIER_MODE =
-            SynchedEntityData.defineId(ConsoleControlEntity.class, EntityDataSerializers.STRING);
-    private static final EntityDataAccessor<String> DATA_ANIMATION =
-            SynchedEntityData.defineId(ConsoleControlEntity.class, EntityDataSerializers.STRING);
+    // 同步字段
+    private static final EntityDataAccessor<String> DATA_CONTROL_TYPE = SynchedEntityData.defineId(ConsoleControlEntity.class, EntityDataSerializers.STRING);
+    private static final EntityDataAccessor<String> DATA_BONE_NAME = SynchedEntityData.defineId(ConsoleControlEntity.class, EntityDataSerializers.STRING);
+    private static final EntityDataAccessor<Integer> DATA_TIER = SynchedEntityData.defineId(ConsoleControlEntity.class, EntityDataSerializers.INT);
+    private static final EntityDataAccessor<Float> DATA_TARGET_TIME = SynchedEntityData.defineId(ConsoleControlEntity.class, EntityDataSerializers.FLOAT);
+    private static final EntityDataAccessor<Integer> DATA_TIERS = SynchedEntityData.defineId(ConsoleControlEntity.class, EntityDataSerializers.INT);
+    private static final EntityDataAccessor<Float> DATA_DURATION = SynchedEntityData.defineId(ConsoleControlEntity.class, EntityDataSerializers.FLOAT);
+    private static final EntityDataAccessor<String> DATA_TIER_MODE = SynchedEntityData.defineId(ConsoleControlEntity.class, EntityDataSerializers.STRING);
+    private static final EntityDataAccessor<String> DATA_ANIMATION = SynchedEntityData.defineId(ConsoleControlEntity.class, EntityDataSerializers.STRING);
 
     /** 碰撞箱三轴尺寸（格）。客户端读它来重建 AABB。 */
-    private static final EntityDataAccessor<Float> DATA_SIZE_X =
-            SynchedEntityData.defineId(ConsoleControlEntity.class, EntityDataSerializers.FLOAT);
-    private static final EntityDataAccessor<Float> DATA_SIZE_Y =
-            SynchedEntityData.defineId(ConsoleControlEntity.class, EntityDataSerializers.FLOAT);
-    private static final EntityDataAccessor<Float> DATA_SIZE_Z =
-            SynchedEntityData.defineId(ConsoleControlEntity.class, EntityDataSerializers.FLOAT);
+    private static final EntityDataAccessor<Float> DATA_SIZE_X = SynchedEntityData.defineId(ConsoleControlEntity.class, EntityDataSerializers.FLOAT);
+    private static final EntityDataAccessor<Float> DATA_SIZE_Y = SynchedEntityData.defineId(ConsoleControlEntity.class, EntityDataSerializers.FLOAT);
+    private static final EntityDataAccessor<Float> DATA_SIZE_Z = SynchedEntityData.defineId(ConsoleControlEntity.class, EntityDataSerializers.FLOAT);
 
     /**
      * 所属控制台方块位置。{@link BlockPos#ZERO} 当"未设置"的哨兵值 ——
      * 控制台本身永远不在 (0,0,0)（TARDIS 维度里内门/房间都不在原点）。
      */
-    private static final EntityDataAccessor<BlockPos> DATA_CONSOLE_POS =
-            SynchedEntityData.defineId(ConsoleControlEntity.class, EntityDataSerializers.BLOCK_POS);
+    private static final EntityDataAccessor<BlockPos> DATA_CONSOLE_POS = SynchedEntityData.defineId(ConsoleControlEntity.class, EntityDataSerializers.BLOCK_POS);
 
-    private static final EntityDataAccessor<Boolean> DATA_CRASHED =
-        SynchedEntityData.defineId(ConsoleControlEntity.class, EntityDataSerializers.BOOLEAN);
+    private static final EntityDataAccessor<Boolean> DATA_CRASHED = SynchedEntityData.defineId(ConsoleControlEntity.class, EntityDataSerializers.BOOLEAN);
 
     public ConsoleControlEntity(EntityType<?> type, Level level) {
         super(type, level);
@@ -103,20 +105,16 @@ public class ConsoleControlEntity extends Entity {
         this.setNoGravity(true);
     }
 
-    // =========================================================
-    //                      生成
-    // =========================================================
-
-    public static ConsoleControlEntity spawn(ServerLevel level,
-                                             BlockPos consolePos,
-                                             ConsoleControlLayout.ControlBounds bounds,
-                                             int initialTier) {
+    // 生成
+    public static ConsoleControlEntity spawn(ServerLevel level, BlockPos consolePos, ConsoleControlLayout.ControlBounds bounds, int initialTier) {
         ConsoleControlEntity e = new ConsoleControlEntity(DMEntityTypes.CONSOLE_CONTROL, level);
         e.setConsolePos(consolePos);
         e.setBoneName(bounds.boneName());
-        e.applyConfig(bounds.config());
+        e.applyConfig(bounds.config());          // ★ 内部归一化：1 档 → 2 档 CYCLE
         e.setTier(initialTier);
-        e.setTargetTime(bounds.config().timeForTier(initialTier));
+        // ★ 用归一化后的自身配置算时间，别再拿原始 config（1 档的 timeForTier 语义不同）
+        ControlConfig cfg = e.config();
+        e.setTargetTime(cfg == null ? 0f : cfg.timeForTier(initialTier));
         e.applyBounds(bounds.worldBox());
         level.addFreshEntity(e);
         return e;
@@ -131,24 +129,18 @@ public class ConsoleControlEntity extends Entity {
     public void applyConfig(ControlConfig config) {
         if (config == null) return;
         setControlTypeId(config.type().id());
-        setControlConfig(config.tiers(), config.duration(),
-                config.tierMode().name(), config.animationId());
+        setControlConfig(config.tiers(), config.duration(), config.tierMode().name(), config.animationId());
         setTargetTime(config.timeForTier(getTier()));
     }
 
-    // =========================================================
-    //                      位置与尺寸
-    // =========================================================
-
+    // 位置与尺寸
     public void applyBounds(AABB worldBox) {
         float sx = (float) (worldBox.maxX - worldBox.minX);
         float sy = (float) (worldBox.maxY - worldBox.minY);
         float sz = (float) (worldBox.maxZ - worldBox.minZ);
-
         this.entityData.set(DATA_SIZE_X, sx);
         this.entityData.set(DATA_SIZE_Y, sy);
         this.entityData.set(DATA_SIZE_Z, sz);
-
         Vec3 center = worldBox.getCenter();
         this.setPos(center.x, center.y, center.z);
     }
@@ -172,10 +164,7 @@ public class ConsoleControlEntity extends Entity {
         return EntityDimensions.fixed(Math.max(Math.max(sx, sz), 0.01f), Math.max(sy, 0.01f));
     }
 
-    // =========================================================
-    //                      同步更新回调
-    // =========================================================
-
+    // 同步更新回调
     @Override
     public void onSyncedDataUpdated(EntityDataAccessor<?> key) {
         super.onSyncedDataUpdated(key);
@@ -184,13 +173,21 @@ public class ConsoleControlEntity extends Entity {
         }
     }
 
-    // =========================================================
-    //                      实体行为
-    // =========================================================
+    // 实体行为
+    @Override
+    public boolean isPickable() {
+        return true;
+    }
 
-    @Override public boolean isPickable()   { return true; }
-    @Override public boolean isPushable()   { return false; }
-    @Override public boolean isAttackable() { return true; }
+    @Override
+    public boolean isPushable() {
+        return false;
+    }
+
+    @Override
+    public boolean isAttackable() {
+        return true;
+    }
 
     @Override
     public void push(double x, double y, double z) {
@@ -222,9 +219,7 @@ public class ConsoleControlEntity extends Entity {
         }
     }
 
-    // =========================================================
-    //                  全局档位视图
-    // =========================================================
+    // 全局档位视图
     // 档位的唯一权威在 TardisData（key = 控件类型 id）。实体上的
     // DATA_TIER / DATA_TARGET_TIME 只是"视图缓存"，供客户端做动画对位。
 
@@ -245,8 +240,8 @@ public class ConsoleControlEntity extends Entity {
      *
      * <p>在两个时机被调用：
      * <ul>
-     *   <li>生成后第一个服务端 tick（覆盖新放置控制台 / 区块重载两种情况）</li>
-     *   <li>控制台 BE 生成实体后也可以显式调用（早于第一个 tick 生效）</li>
+     * <li>生成后第一个服务端 tick（覆盖新放置控制台 / 区块重载两种情况）</li>
+     * <li>控制台 BE 生成实体后也可以显式调用（早于第一个 tick 生效）</li>
      * </ul>
      * 效果：新控制台的每个控件自动跳到当前档位对应的动画位置，与其它控制台一致。
      */
@@ -267,44 +262,43 @@ public class ConsoleControlEntity extends Entity {
         applyTier(data.tier(config.type().id()));
     }
 
-    public boolean isCrashed() { return this.entityData.get(DATA_CRASHED); }
-    public void setCrashed(boolean crashed) { this.entityData.set(DATA_CRASHED, crashed); }
+    public boolean isCrashed() {
+        return this.entityData.get(DATA_CRASHED);
+    }
+
+    public void setCrashed(boolean crashed) {
+        this.entityData.set(DATA_CRASHED, crashed);
+    }
 
     /**
      * 由同步字段还原控件配置。
      *
      * <p>这是服务端唯一的配置来源：客户端在发 AABB 时把配置一起带过来了，
      * 因此专用服务器（没有客户端资源包）也能正确处理点击与动画对位。
+     *
+     * <p>★ 返回的 tiers/mode 已经是归一化后的值（1 档 → 2 档 CYCLE），
+     * 调用方不需要再关心脉冲归一化。
      */
     public @Nullable ControlConfig config() {
         ControlType type = controlType();
         if (type == null) return null;
-
         TierMode mode;
         try {
             mode = TierMode.valueOf(getTierModeName());
         } catch (IllegalArgumentException | NullPointerException e) {
             mode = type.defaultTierMode();
         }
-
         String animation = getAnimationId();
-        return new ControlConfig(type, getTiers(), getDuration(), mode,
-                animation == null || animation.isEmpty() ? null : animation);
+        return new ControlConfig(type, getTiers(), getDuration(), mode, animation == null || animation.isEmpty() ? null : animation);
     }
 
-    // =========================================================
-    //                      交互
-    // =========================================================
-
+    // 交互
     @Override
     public InteractionResult interact(Player player, InteractionHand hand, Vec3 location) {
         if (level().isClientSide()) return InteractionResult.SUCCESS;
         if (!(player instanceof ServerPlayer sp)) return InteractionResult.PASS;
         if (hand != InteractionHand.MAIN_HAND) return InteractionResult.PASS;
-
-        var type = sp.isShiftKeyDown()
-                ? ClickType.SNEAK_RIGHT
-                : ClickType.RIGHT;
+        var type = sp.isShiftKeyDown() ? ClickType.SNEAK_RIGHT : ClickType.RIGHT;
         ConsoleControlHandler.handleClick(sp, this, type);
         return InteractionResult.SUCCESS;
     }
@@ -312,9 +306,7 @@ public class ConsoleControlEntity extends Entity {
     @Override
     public boolean hurtServer(ServerLevel level, DamageSource source, float amount) {
         if (source.getEntity() instanceof ServerPlayer sp) {
-            var type = sp.isShiftKeyDown()
-                    ? ClickType.SNEAK_LEFT
-                    : ClickType.LEFT;
+            var type = sp.isShiftKeyDown() ? ClickType.SNEAK_LEFT : ClickType.LEFT;
             ConsoleControlHandler.handleClick(sp, this, type);
         }
         return false;
@@ -331,10 +323,7 @@ public class ConsoleControlEntity extends Entity {
         return type == null ? null : type.behavior();
     }
 
-    // =========================================================
-    //              名称 / ID（其它模组视角 + 名称显示）
-    // =========================================================
-
+    // 名称 / ID（其它模组视角 + 名称显示）
     /**
      * 实体显示 ID：按控件类型自动派生，例如
      * {@code doctor_m:console_control.throttle}。
@@ -366,10 +355,7 @@ public class ConsoleControlEntity extends Entity {
         return false;
     }
 
-    // =========================================================
-    //                      同步字段的访问器
-    // =========================================================
-
+    // 同步字段的访问器
     @Override
     protected void defineSynchedData(SynchedEntityData.Builder builder) {
         builder.define(DATA_CONTROL_TYPE, "");
@@ -387,34 +373,92 @@ public class ConsoleControlEntity extends Entity {
         builder.define(DATA_CRASHED, false);
     }
 
-    public String getControlTypeId()  { return this.entityData.get(DATA_CONTROL_TYPE); }
-    public void setControlTypeId(String id) { this.entityData.set(DATA_CONTROL_TYPE, id == null ? "" : id); }
+    public String getControlTypeId() {
+        return this.entityData.get(DATA_CONTROL_TYPE);
+    }
 
-    public String getBoneName()       { return this.entityData.get(DATA_BONE_NAME); }
-    public void setBoneName(String n) { this.entityData.set(DATA_BONE_NAME, n == null ? "" : n); }
+    public void setControlTypeId(String id) {
+        this.entityData.set(DATA_CONTROL_TYPE, id == null ? "" : id);
+    }
 
-    public int getTier()              { return this.entityData.get(DATA_TIER); }
-    public void setTier(int t)        { this.entityData.set(DATA_TIER, t); }
+    public String getBoneName() {
+        return this.entityData.get(DATA_BONE_NAME);
+    }
 
-    public float getTargetTime()      { return this.entityData.get(DATA_TARGET_TIME); }
-    public void setTargetTime(float t){ this.entityData.set(DATA_TARGET_TIME, t); }
+    public void setBoneName(String n) {
+        this.entityData.set(DATA_BONE_NAME, n == null ? "" : n);
+    }
 
-    public int getTiers()             { return this.entityData.get(DATA_TIERS); }
-    public float getDuration()        { return this.entityData.get(DATA_DURATION); }
-    public String getTierModeName()   { return this.entityData.get(DATA_TIER_MODE); }
-    public String getAnimationId()    { return this.entityData.get(DATA_ANIMATION); }
+    public int getTier() {
+        return this.entityData.get(DATA_TIER);
+    }
 
-    /** 一次性写入控件配置字段；避免逐字段 set 造成多次同步广播。 */
+    public void setTier(int t) {
+        this.entityData.set(DATA_TIER, t);
+    }
+
+    public float getTargetTime() {
+        return this.entityData.get(DATA_TARGET_TIME);
+    }
+
+    public void setTargetTime(float t) {
+        this.entityData.set(DATA_TARGET_TIME, t);
+    }
+
+    public int getTiers() {
+        return this.entityData.get(DATA_TIERS);
+    }
+
+    public float getDuration() {
+        return this.entityData.get(DATA_DURATION);
+    }
+
+    public String getTierModeName() {
+        return this.entityData.get(DATA_TIER_MODE);
+    }
+
+    public String getAnimationId() {
+        return this.entityData.get(DATA_ANIMATION);
+    }
+
+    /**
+     * 一次性写入控件配置字段；避免逐字段 set 造成多次同步广播。
+     *
+     * <p>★ 脉冲归一化：<b>1 档控件永远点不动</b>——框架只在档位变化时调
+     * {@code onTierChanged}，而 1 档不可能变。所以声明 1 档一律视为脉冲式按钮，
+     * 内部存成 {@value #PULSE_TIERS} 档 CYCLE，保证每次点击都产生一次变化去触发行为。
+     * 行为内部不读档位，档数不是玩法上限。
+     *
+     * <p>所有写入口都走这里（applyConfig / 读档），归一化只做一处。
+     */
     public void setControlConfig(int tiers, float duration, String tierMode, @Nullable String animationId) {
-        this.entityData.set(DATA_TIERS, Math.max(1, tiers));
+        int effectiveTiers = Math.max(1, tiers);
+        TierMode mode = parseTierMode(tierMode, TierMode.CLAMP);
+        if (effectiveTiers <= 1) {           // ★ 1 档 = 脉冲 → 2 档 CYCLE
+            effectiveTiers = PULSE_TIERS;
+            mode = TierMode.CYCLE;
+        }
+        this.entityData.set(DATA_TIERS, effectiveTiers);
         this.entityData.set(DATA_DURATION, duration <= 0f ? 0.01f : duration);
-        this.entityData.set(DATA_TIER_MODE, tierMode == null ? TierMode.CLAMP.name() : tierMode);
+        this.entityData.set(DATA_TIER_MODE, mode.name());
         this.entityData.set(DATA_ANIMATION, animationId == null ? "" : animationId);
+    }
+
+    /** 字符串 → TierMode；空白/未知值回落到 fallback。 */
+    private static TierMode parseTierMode(String name, TierMode fallback) {
+        if (name != null && !name.isBlank()) {
+            try {
+                return TierMode.valueOf(name);
+            } catch (IllegalArgumentException ignored) {
+                // 落到 fallback
+            }
+        }
+        return fallback;
     }
 
     /**
      * 所属控制台位置。未设置返回 null（而不是 BlockPos.ZERO）——
-     * 这样客户端 `pos.equals(entity.getConsolePos())` 在未同步前自然失败。
+     * 这样客户端 {@code pos.equals(entity.getConsolePos())} 在未同步前自然失败。
      */
     public @Nullable BlockPos getConsolePos() {
         BlockPos p = this.entityData.get(DATA_CONSOLE_POS);
@@ -425,10 +469,7 @@ public class ConsoleControlEntity extends Entity {
         this.entityData.set(DATA_CONSOLE_POS, pos == null ? BlockPos.ZERO : pos);
     }
 
-    // =========================================================
-    //                      存档
-    // =========================================================
-
+    // 存档
     @Override
     protected void addAdditionalSaveData(ValueOutput output) {
         BlockPos cp = getConsolePos();
@@ -450,7 +491,7 @@ public class ConsoleControlEntity extends Entity {
     protected void readAdditionalSaveData(ValueInput input) {
         long packed = input.getLongOr("console_pos", Long.MIN_VALUE);
         if (packed != Long.MIN_VALUE) {
-            setConsolePos(BlockPos.of(packed));      // ← 走 setter 写进 DataTracker
+            setConsolePos(BlockPos.of(packed));   // ← 走 setter 写进 DataTracker
         }
         setControlTypeId(input.getStringOr("control_type", ""));
         setBoneName(input.getStringOr("bone_name", ""));
@@ -467,6 +508,7 @@ public class ConsoleControlEntity extends Entity {
         if (tierMode.isBlank()) {
             tierMode = type == null ? TierMode.CLAMP.name() : type.defaultTierMode().name();
         }
+        // ★ 1 档（旧存档 / 老布局）在这里被自动归一化成 2 档 CYCLE，老存档不用手动迁移
         setControlConfig(tiers, duration, tierMode, input.getStringOr("animation", ""));
 
         this.entityData.set(DATA_SIZE_X, input.getFloatOr("size_x", 0.1f));

@@ -36,8 +36,9 @@
   "message.doctor_m.console.coord_step": "§7坐标步进：±%s",
   "doctor_m.control.facing.target": "目标 %s",
   "doctor_m.control.facing.current": "当前 %s",
-  "message.doctor_m.control.dimension.current": "维度: %s",
-  "message.doctor_m.control.dimension.no_pos": "没有可用的目标坐标",
+  "message.doctor_m.control.dimension.label": "维度 ",
+  "message.doctor_m.control.dimension.current": "当前目的地：%s",
+  "message.doctor_m.control.dimension.no_pos": "§c没有可用的目的地坐标",
   "message.doctor_m.control.randomizer.current": "随机坐标: X %s Y %s Z %s",
   "message.doctor_m.control.randomizer.reset": "已重置为外门坐标 %d, %d, %d",
   "message.doctor_m.control.randomizer.reset_failed": "无法重置：外门位置未知",
@@ -51,7 +52,6 @@
   "doctor_m.screen.home.appearance": "外观",
   "doctor_m.screen.home.autopilot": "自动巡航",
   "doctor_m.screen.home.hint": "选择要调整的项目",
-
   "doctor_m.screen.interior.title": "塔迪斯内饰选择",
   "doctor_m.screen.interior.apply": "应用",
   "doctor_m.screen.interior.empty": "没有可用的内饰",
@@ -66,7 +66,6 @@
   "doctor_m.screen.interior.tip1": "1. 更换内饰需要离开塔迪斯内部。",
   "doctor_m.screen.interior.tip2": "2. 更换期间塔迪斯将被锁定，无法起飞。",
   "doctor_m.screen.interior.tip3": "3. 应用后会清除旧内饰并放置新内饰。",
-
   "doctor_m.screen.appearance.title": "塔迪斯外观选择",
   "doctor_m.screen.appearance.empty": "没有可用的外观",
   "doctor_m.screen.appearance.apply": "应用",
@@ -79,7 +78,6 @@
   "doctor_m.screen.appearance.variant": "★ 特殊外观",
   "doctor_m.screen.appearance.id": "ID: %s",
   "doctor_m.screen.appearance.info_placeholder": "(作者 / 描述 / 其他)",
-
   "doctor_m.autopilot.title": "自动巡航目的地",
   "doctor_m.autopilot.x": "目的地 X",
   "doctor_m.autopilot.z": "目的地 Z",
@@ -98,7 +96,6 @@
   "doctor_m.appearance.name.doctor_m.tt_capsule": "原始 TT 舱",
   "doctor_m.appearance.name.doctor_m.suitcase": "手提箱",
   "doctor_m.appearance.name.doctor_m.tt_nanometer": "纳米塔迪斯",
-
   "doctor_m.interior.doctor_m.classic_interior": "测试控制室",
   "doctor_m.interior.doctor_m.classic_interior_2": "测试控制室 2",
 
@@ -107,7 +104,6 @@
   "dimension.minecraft.the_nether": "下界",
   "dimension.doctor_m.trenzalore": "§3特兰泽洛",
   "dimension.doctor_m.titan": "土卫六-泰坦",
-
   "doctor_m.direction.north": "北",
   "doctor_m.direction.south": "南",
   "doctor_m.direction.east": "东",
@@ -159,7 +155,7 @@
   "message.doctor_m.rwf.autopilot.escape": "巡航受阻，正在绕行",
   "message.doctor_m.rwf.autopilot.phase": "巡航受阻且无路可绕：半去物质化穿墙中",
   "message.doctor_m.rwf.autopilot.phase_done": "已穿过障碍，恢复实体状态",
-  "message.doctor_m.rwf.autopilot.phase_kept": "巡航结束：仍在方块中，半去物质化保持中——飞到空处后按 Y 解除",
+  "message.doctor_m.rwf.autopilot.phase_kept": "巡航结束：仍在方块中，半去物质化保持中——飞到空处后按穿墙键解除",
   "message.doctor_m.rwf.autopilot.stuck": "巡航受阻，已取消并交还控制",
   "message.doctor_m.rwf.autopilot.dodge": "预判绕行：前方障碍",
   "message.doctor_m.rwf.autopilot.hoist": "爬升：避开水面/地形",

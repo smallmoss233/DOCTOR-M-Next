@@ -1,9 +1,9 @@
 package doctor_m.client.tardis.console;
 
 import doctor_m.block.entity.TardisConsoleBlockEntity;
-import doctor_m.tardis.console.ConsoleBoneMatcher;
+import doctor_m.tardis.console.control.Click.ConsoleBoneMatcher;
 import doctor_m.tardis.console.TardisConsoleAppearance;
-import doctor_m.tardis.console.control.ConsoleControlEntity;
+import doctor_m.tardis.entities.ConsoleControlEntity;
 import doctor_m.tardis.console.control.ControlConfig;
 import mosslib.core.bedrock.BedrockAnimationModel;
 import mosslib.core.render.BedrockModelRenderer;

@@ -1,6 +1,8 @@
-package doctor_m.tardis.console.control.behavior;
+package doctor_m.tardis.console.control.handler;
 
 import doctor_m.tardis.console.control.ControlTypes;
+import doctor_m.tardis.console.control.behavior.StabilizerBehavior;
+import doctor_m.tardis.console.control.behavior.ThrottleBehavior;
 import doctor_m.tardis.data.TardisData;
 
 /** 控件档位的全局约束（咽喉钳子）。唯一调用点：TardisManager#setControlTier。 */

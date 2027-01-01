@@ -1,5 +1,6 @@
-package doctor_m.tardis.console;
+package doctor_m.tardis.console.control.Click;
 
+import doctor_m.tardis.console.TardisConsoleAppearance;
 import doctor_m.tardis.console.control.ControlConfig;
 import mosslib.core.bedrock.BedrockGeometryModel;
 import mosslib.core.bedrock.BedrockPose;

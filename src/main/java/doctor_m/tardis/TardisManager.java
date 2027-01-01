@@ -1,8 +1,8 @@
 package doctor_m.tardis;
 
-import doctor_m.tardis.console.control.behavior.ControlConstraints;
+import doctor_m.tardis.console.control.handler.ControlConstraints;
 import doctor_m.tardis.stp.StpServerState;
-import doctor_m.tardis.console.control.ConsoleControlEntity;
+import doctor_m.tardis.entities.ConsoleControlEntity;
 import doctor_m.tardis.console.control.ControlTypes;
 import doctor_m.tardis.console.control.behavior.LandingFacingBehavior;
 import doctor_m.tardis.data.TardisData;

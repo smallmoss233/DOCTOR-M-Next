@@ -1,8 +1,11 @@
-package doctor_m.tardis.console.control;
+package doctor_m.tardis.console.control.handler;
 
 import doctor_m.block.entity.TardisConsoleBlockEntity;
 import doctor_m.tardis.TardisManager;
+import doctor_m.tardis.console.control.ControlConfig;
+import doctor_m.tardis.console.control.ControlType;
 import doctor_m.tardis.data.TardisData;
+import doctor_m.tardis.entities.ConsoleControlEntity;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;

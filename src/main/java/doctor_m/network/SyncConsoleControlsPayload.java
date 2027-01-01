@@ -3,7 +3,7 @@ package doctor_m.network;
 import doctor_m.tardis.console.control.ControlConfig;
 import doctor_m.tardis.console.control.ControlType;
 import doctor_m.tardis.console.control.ControlTypes;
-import doctor_m.tardis.console.control.TierMode;
+import doctor_m.tardis.console.control.handler.TierMode;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;

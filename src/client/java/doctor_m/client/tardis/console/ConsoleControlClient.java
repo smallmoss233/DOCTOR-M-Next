@@ -2,7 +2,7 @@ package doctor_m.client.tardis.console;
 
 import doctor_m.block.entity.TardisConsoleBlockEntity;
 import doctor_m.network.SyncConsoleControlsPayload;
-import doctor_m.tardis.console.ConsoleControlLayout;
+import doctor_m.tardis.console.control.Click.ConsoleControlLayout;
 import doctor_m.tardis.console.TardisConsoleAppearance;
 import doctor_m.tardis.console.TardisConsoleRegistry;
 import mosslib.core.bedrock.BedrockCache;

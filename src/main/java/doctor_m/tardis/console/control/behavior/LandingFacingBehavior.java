@@ -1,8 +1,8 @@
 package doctor_m.tardis.console.control.behavior;
 
-import doctor_m.tardis.console.control.ClickType;
-import doctor_m.tardis.console.control.ConsoleControlEntity;
-import doctor_m.tardis.console.control.ControlBehavior;
+import doctor_m.tardis.console.control.handler.ClickType;
+import doctor_m.tardis.entities.ConsoleControlEntity;
+import doctor_m.tardis.console.control.handler.ControlBehavior;
 import doctor_m.tardis.console.control.ControlTypes;
 import doctor_m.tardis.data.TardisData;
 import net.minecraft.ChatFormatting;

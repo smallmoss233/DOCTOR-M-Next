@@ -1,5 +1,8 @@
 package doctor_m.tardis.console.control;
 
+import doctor_m.tardis.console.control.handler.ControlBehavior;
+import doctor_m.tardis.console.control.handler.TierMode;
+
 /**
  * 一种控件类型：数据（默认挡位/时长/到顶行为）+ 行为（{@link ControlBehavior}）。
  *

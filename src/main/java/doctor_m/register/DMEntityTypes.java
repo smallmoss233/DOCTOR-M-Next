@@ -1,6 +1,6 @@
 package doctor_m.register;
 
-import doctor_m.tardis.console.control.ConsoleControlEntity;
+import doctor_m.tardis.entities.ConsoleControlEntity;
 import doctor_m.tardis.entities.FallingTardisExteriorEntity;
 import doctor_m.tardis.entities.RwfTardisEntity;
 import mosslib.core.api.AutoRegister;

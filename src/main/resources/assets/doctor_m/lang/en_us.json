@@ -36,6 +36,7 @@
   "message.doctor_m.console.coord_step": "§7Coord step: ±%s",
   "doctor_m.control.facing.target": "Target %s",
   "doctor_m.control.facing.current": "(now %s)",
+  "message.doctor_m.control.dimension.label": "Dimension ",
   "message.doctor_m.control.dimension.current": "Dimension: %s",
   "message.doctor_m.control.dimension.no_pos": "No destination coordinates available",
   "message.doctor_m.control.randomizer.current": "Random coords: X %s Y %s Z %s",
@@ -51,7 +52,6 @@
   "doctor_m.screen.home.appearance": "Appearance",
   "doctor_m.screen.home.autopilot": "Autopilot",
   "doctor_m.screen.home.hint": "Choose what to adjust",
-
   "doctor_m.screen.interior.title": "TARDIS Interior Selection",
   "doctor_m.screen.interior.apply": "Apply",
   "doctor_m.screen.interior.empty": "No interiors available",
@@ -66,7 +66,6 @@
   "doctor_m.screen.interior.tip1": "1. You must leave the TARDIS interior before changing it.",
   "doctor_m.screen.interior.tip2": "2. The TARDIS is locked and cannot take off during the change.",
   "doctor_m.screen.interior.tip3": "3. Applying clears the old interior and places the new one.",
-
   "doctor_m.screen.appearance.title": "TARDIS Appearance Selection",
   "doctor_m.screen.appearance.empty": "No appearances available",
   "doctor_m.screen.appearance.apply": "Apply",
@@ -79,7 +78,6 @@
   "doctor_m.screen.appearance.variant": "★ Special Appearance",
   "doctor_m.screen.appearance.id": "ID: %s",
   "doctor_m.screen.appearance.info_placeholder": "(Author / Description / Notes)",
-
   "doctor_m.autopilot.title": "Autopilot Destination",
   "doctor_m.autopilot.x": "Destination X",
   "doctor_m.autopilot.z": "Destination Z",
@@ -98,7 +96,6 @@
   "doctor_m.appearance.name.doctor_m.tt_capsule": "Original TT Capsule",
   "doctor_m.appearance.name.doctor_m.suitcase": "Suitcase",
   "doctor_m.appearance.name.doctor_m.tt_nanometer": "Nanometer TARDIS",
-
   "doctor_m.interior.doctor_m.classic_interior": "Test Control Room",
   "doctor_m.interior.doctor_m.classic_interior_2": "Test Control Room 2",
 
@@ -107,7 +104,6 @@
   "dimension.minecraft.the_nether": "The Nether",
   "dimension.doctor_m.trenzalore": "Trenzalore",
   "dimension.doctor_m.titan": "Titan",
-
   "doctor_m.direction.north": "North",
   "doctor_m.direction.south": "South",
   "doctor_m.direction.east": "East",

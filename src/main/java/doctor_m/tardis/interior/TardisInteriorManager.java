@@ -1,7 +1,7 @@
 package doctor_m.tardis.interior;
 
 import doctor_m.tardis.TardisManager;
-import doctor_m.tardis.console.control.ConsoleControlEntity;
+import doctor_m.tardis.entities.ConsoleControlEntity;
 import doctor_m.tardis.data.TardisData;
 import doctor_m.tardis.data.TardisState;
 import doctor_m.tardis.door.TardisDoorManager;

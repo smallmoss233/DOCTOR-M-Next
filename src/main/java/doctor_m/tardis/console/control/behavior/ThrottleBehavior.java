@@ -1,8 +1,9 @@
 package doctor_m.tardis.console.control.behavior;
+
 import doctor_m.tardis.TardisManager;
-import doctor_m.tardis.console.control.ClickType;
-import doctor_m.tardis.console.control.ConsoleControlEntity;
-import doctor_m.tardis.console.control.ControlBehavior;
+import doctor_m.tardis.console.control.handler.ClickType;
+import doctor_m.tardis.entities.ConsoleControlEntity;
+import doctor_m.tardis.console.control.handler.ControlBehavior;
 import doctor_m.tardis.data.TardisData;
 import doctor_m.tardis.data.TardisState;
 import net.minecraft.ChatFormatting;
@@ -11,15 +12,16 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import org.jetbrains.annotations.Nullable;
+
 /**
  * 油门控件。
  *
  * <p>档位同时管两件事：
  * <ul>
- *   <li><b>起飞触发</b>：LANDED 时档位从 0 变正数 → {@link TardisManager#startTakeoff}
- *       （驻车制动拉起时被拦截，见 {@code ParkingBrakeBehavior}）</li>
- *   <li><b>飞行速度</b>：档位写入 {@link TardisData#setThrottle}，
- *       实际航速再被手刹档位折减（见 {@code TardisFlight.speedOf}）</li>
+ * <li><b>起飞触发</b>：LANDED 时档位从 0 变正数 → {@link TardisManager#startTakeoff}
+ * （驻车制动拉起时被拦截，见 {@code ParkingBrakeBehavior}）</li>
+ * <li><b>飞行速度</b>：档位写入 {@link TardisData#setThrottle}，
+ * 实际航速再被手刹档位折减（见 {@code TardisFlight.speedOf}）</li>
  * </ul>
  *
  * <p>档位归零 + 处于 FLYING → 触发降落。
@@ -31,8 +33,10 @@ import org.jetbrains.annotations.Nullable;
  * （见 {@link #limitTargetTier}）。自动巡航中限制让路，电脑可以推高档位。
  */
 public final class ThrottleBehavior implements ControlBehavior {
+
     /** 稳定器开启时的油门上限（0 起算的第 3 格；如果你说的「第三档」是从 1 数的，改成 2）。 */
     public static final int STABILIZER_CAP = 2;
+
     @Override
     public void onTierChanged(ServerLevel level, TardisData data, ConsoleControlEntity entity, @Nullable ServerPlayer player, ClickType click, int oldTier, int newTier) {
         MinecraftServer server = level.getServer();
@@ -60,17 +64,20 @@ public final class ThrottleBehavior implements ControlBehavior {
             TardisManager.startLanding(server, data);
         }
     }
+
     @Override
     public int limitTargetTier(TardisData data, @Nullable ServerPlayer player, ClickType click, int oldTier, int targetTier) {
         if (StabilizerBehavior.limitsActive(data) && targetTier > STABILIZER_CAP) {
             if (player != null) {
-                player.sendOverlayMessage(Component.translatable("message.doctor_m.stabilizer.throttle_capped")
+                // ★ 旧版用 sendOverlayMessage：overlay 通道弹不出来 → 改走接口 default
+                sendActionBar(player, Component.translatable("message.doctor_m.stabilizer.throttle_capped")
                         .withStyle(ChatFormatting.GOLD));
             }
             return STABILIZER_CAP; // 潜行右键「拉到顶」→ 直接跳到上限而不是原地不动
         }
         return targetTier;
     }
+
     @Override
     public boolean canInteract(ServerPlayer player, ConsoleControlEntity entity, TardisData data) {
         // 降落过程中 / 更换内饰期间（禁止起飞）锁死控件，其余状态允许操作。

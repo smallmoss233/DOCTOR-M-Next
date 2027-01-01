@@ -1,4 +1,4 @@
-package doctor_m.tardis.console.control;
+package doctor_m.tardis.console.control.handler;
 
 /**
  * 挡位到顶后的行为。

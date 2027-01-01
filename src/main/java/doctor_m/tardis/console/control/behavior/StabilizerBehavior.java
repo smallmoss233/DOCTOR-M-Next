@@ -1,9 +1,9 @@
 package doctor_m.tardis.console.control.behavior;
 
 import doctor_m.tardis.TardisManager;
-import doctor_m.tardis.console.control.ClickType;
-import doctor_m.tardis.console.control.ConsoleControlEntity;
-import doctor_m.tardis.console.control.ControlBehavior;
+import doctor_m.tardis.console.control.handler.ClickType;
+import doctor_m.tardis.entities.ConsoleControlEntity;
+import doctor_m.tardis.console.control.handler.ControlBehavior;
 import doctor_m.tardis.console.control.ControlTypes;
 import doctor_m.tardis.data.TardisData;
 import net.minecraft.ChatFormatting;
@@ -59,21 +59,18 @@ public final class StabilizerBehavior implements ControlBehavior {
     }
 
     @Override
-    public void onTierChanged(ServerLevel level, TardisData data, ConsoleControlEntity entity,
-                              @Nullable ServerPlayer player, ClickType click, int oldTier, int newTier) {
-        if (newTier <= 0) return;  // 关闭：限制是实时查的，自动解除
-
+    public void onTierChanged(ServerLevel level, TardisData data, ConsoleControlEntity entity, @Nullable ServerPlayer player, ClickType click, int oldTier, int newTier) {
+        if (newTier <= 0) return; // 关闭：限制是实时查的，自动解除
         MinecraftServer server = level.getServer();
         if (server == null) return;
-
         if (limitsActive(data)) {
-            clampNow(server, data);   // 手刹到顶 + 油门压回上限
+            clampNow(server, data); // 手刹到顶 + 油门压回上限
         }
         // 巡航中开稳定器不夹档位：电脑正用高档位跑，夹了等于掐断巡航
-
         if (player != null) {
             boolean ap = data.autopilotActive();
-            player.sendOverlayMessage(Component.translatable(
+            // ★ 旧版用 sendOverlayMessage：overlay 通道弹不出来 → 改走接口 default
+            sendActionBar(player, Component.translatable(
                             ap ? "message.doctor_m.stabilizer.on_autopilot" : "message.doctor_m.stabilizer.on")
                     .withStyle(ChatFormatting.AQUA));
         }

@@ -1,6 +1,9 @@
-package doctor_m.tardis.console.control;
+package doctor_m.tardis.console.control.handler;
 
 import doctor_m.tardis.data.TardisData;
+import doctor_m.tardis.entities.ConsoleControlEntity;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ClientboundSetActionBarTextPacket;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import org.jetbrains.annotations.Nullable;
@@ -94,6 +97,16 @@ public interface ControlBehavior {
     default int limitTargetTier(TardisData data, @Nullable ServerPlayer player, ClickType click,
                                 int oldTier, int targetTier) {
         return targetTier;
+    }
+
+    /**
+     * ★ 动作栏反馈统一入口。sendOverlayMessage 走的是 overlay 通道，实测弹不出来
+     * （维度控件一开始就是这么哑的）。所有点击反馈一律走这里，别再各写各的。
+     */
+    default void sendActionBar(@Nullable ServerPlayer player, Component message) {
+        if (player != null) {
+            player.connection.send(new ClientboundSetActionBarTextPacket(message));
+        }
     }
 
     /** 空行为：控件只有动画、没有业务。 */

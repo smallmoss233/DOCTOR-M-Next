@@ -1,7 +1,7 @@
-package doctor_m.tardis.console;
+package doctor_m.tardis.console.control.Click;
 
 import doctor_m.network.SyncConsoleControlsPayload;
-import doctor_m.tardis.console.control.ConsoleControlEntity;
+import doctor_m.tardis.entities.ConsoleControlEntity;
 import doctor_m.tardis.console.control.ControlConfig;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;

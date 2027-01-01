@@ -2,13 +2,13 @@ package doctor_m.client.tardis.console;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-import doctor_m.tardis.console.ConsoleBoneMatcher;
+import doctor_m.tardis.console.control.Click.ConsoleBoneMatcher;
 import doctor_m.tardis.console.TardisConsoleAppearance;
 import doctor_m.tardis.console.TardisConsoleRegistry;
 import doctor_m.tardis.console.control.ControlConfig;
 import doctor_m.tardis.console.control.ControlType;
 import doctor_m.tardis.console.control.ControlTypes;
-import doctor_m.tardis.console.control.TierMode;
+import doctor_m.tardis.console.control.handler.TierMode;
 import mosslib.core.bedrock.BedrockCache;
 import net.fabricmc.fabric.api.resource.ResourceManagerHelper;
 import net.fabricmc.fabric.api.resource.SimpleSynchronousResourceReloadListener;

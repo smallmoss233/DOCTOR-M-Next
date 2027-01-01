@@ -1,0 +1,73 @@
+{
+	"format_version": "1.8.0",
+	"animations": {
+		"animation.ttnew.door_open": {
+			"animation_length": 0.3,
+			"bones": {
+				"左门": {
+					"rotation": {
+						"0.0": [0, 0, 0],
+						"0.2917": [0, -77.5, 0]
+					}
+				},
+				"右门": {
+					"rotation": {
+						"0.0": [0, 0, 0],
+						"0.2917": [0, 77.5, 0]
+					}
+				}
+			}
+		},
+		"animation.ttnew.door_close": {
+			"animation_length": 0.3,
+			"bones": {
+				"左门": {
+					"rotation": {
+						"0.0": [0, -77.5, 0],
+						"0.2917": [0, 0, 0]
+					}
+				},
+				"右门": {
+					"rotation": {
+						"0.0": [0, 77.5, 0],
+						"0.2917": [0, 0, 0]
+					}
+				}
+			}
+		},
+		"animation.ttnew.interior_door_open": {
+			"animation_length": 0.3,
+			"bones": {
+				"左门": {
+					"rotation": {
+						"0.0": [0, 0, 0],
+						"0.2917": [0, 77.5, 0]
+					}
+				},
+				"右门": {
+					"rotation": {
+						"0.0": [0, 0, 0],
+						"0.2917": [0, -77.5, 0]
+					}
+				}
+			}
+		},
+		"animation.ttnew.interior_door_close": {
+			"animation_length": 0.3,
+			"bones": {
+				"左门": {
+					"rotation": {
+						"0.0": [0, 77.5, 0],
+						"0.2917": [0, 0, 0]
+					}
+				},
+				"右门": {
+					"rotation": {
+						"0.0": [0, -77.5, 0],
+						"0.2917": [0, 0, 0]
+					}
+				}
+			}
+		}
+	}
+}

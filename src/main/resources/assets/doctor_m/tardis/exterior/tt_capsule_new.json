@@ -1,0 +1,24 @@
+{
+  "category": "time_capsule",
+  "display_name": "TT Capsule New",
+  "exterior": {
+    "type": "bedrock",
+    "geometry":  "doctor_m:bedrockmodel/exterior/tt_capsule_new/tt_capsule_new.geo",
+    "animation": "doctor_m:bedrockmodel/animation/tt_capsule_new/tt_capsule_new.animation",
+    "texture":   "doctor_m:block/tardis/tt_capsule",
+    "open":      "animation.ttnew.door_open",
+    "close":     "animation.ttnew.door_close",
+    "offset":    [0, 0, 0],
+    "scale":     1.0
+  },
+  "interior": {
+    "type": "bedrock",
+    "geometry":  "doctor_m:bedrockmodel/exterior/tt_capsule_new/tt_capsule_new_interior.geo",
+    "animation": "doctor_m:bedrockmodel/animation/tt_capsule_new/tt_capsule_new.animation",
+    "texture":   "doctor_m:block/tardis/tt_capsule",
+    "open":      "animation.ttnew.interior_door_open",
+    "close":     "animation.ttnew.interior_door_close",
+    "offset":    [0, 0, 0],
+    "scale":     1.0
+  }
+}

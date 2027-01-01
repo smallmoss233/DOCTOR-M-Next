@@ -5,6 +5,7 @@ import doctor_m.tardis.entities.ConsoleControlEntity;
 import doctor_m.tardis.data.TardisData;
 import doctor_m.tardis.data.TardisState;
 import doctor_m.tardis.door.TardisDoorManager;
+import doctor_m.tardis.stp.StpManager;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Vec3i;
@@ -175,16 +176,13 @@ public final class TardisInteriorManager {
         data.setInteriorId(newId);
         data.endInteriorChange();
         TardisManager.getRegistry(server).put(data);
-
         BlockPos[] newRegion = interiorRegion(server, newId);
         clearRegion(level, newRegion[0], newRegion[1]);
         TardisInteriorLoader.build(server, level, data);
-
         TardisDoorManager.setDoorOpen(server, data, true);
         TardisManager.getRegistry(server).put(data);
-
-        ServerPlayer owner = data.owner() == null ? null
-                : server.getPlayerList().getPlayer(data.owner());
+        StpManager.onInteriorChanged(server, data);
+        ServerPlayer owner = data.owner() == null ? null : server.getPlayerList().getPlayer(data.owner());
         if (owner != null) {
             owner.sendSystemMessage(Component.translatable("message.doctor_m.tardis.interior.completed")
                     .withStyle(ChatFormatting.GOLD));

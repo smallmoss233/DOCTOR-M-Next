@@ -54,12 +54,10 @@ public final class StpManager {
     private StpManager() {}
 
     // 区块编码缓存
-
     // 编码一个区块（方块序列化 + 光照包构造）是 STP 最贵的操作。按 (维度, 坐标)
     // 缓存：多玩家共享一份编码；≤TTL 的陈旧对预载快照可接受。
     private record ChunkCacheKey(ResourceKey<Level> dim, ChunkPos pos) {}
     private record CachedChunk(byte[] data, long atMs) {}
-
     private static final Map<ChunkCacheKey, CachedChunk> CHUNK_CACHE = new ConcurrentHashMap<>();
 
     /** TTL 必须大于增量重灌周期 6s（40t×3）：否则每轮重灌必然全量 miss，缓存形同虚设。
@@ -71,6 +69,9 @@ public final class StpManager {
      * 再叠并发第二条流与多玩家共享条目。分档后常态驻留只有远档 25/流，
      * 触顶 clear() 引发的重编码面进一步缩小——1024 只会更宽裕。 */
     private static final int CHUNK_CACHE_MAX = 1024;
+
+    /** 缓存写入计数：每 64 次写入清一次过期条目，稳态内存不再贴着上限驻留。 */
+    private static int cachePutCounter;
 
     // 实体快照
 
@@ -95,17 +96,20 @@ public final class StpManager {
         // 防复活守卫：陈旧 TardisData（已注销 TARDIS）直接拒绝——
         // 下面那行 MANAGER.getOrCreate 绕过 TardisManager 注册表，是独立的复活入口
         if (TardisManager.get(server, data.id()) == null) return;
+
         UUID playerId = player.getUUID();
         if (!StpServerState.addPreloaded(playerId, data.id())) return;
 
         // 影世界：登记持续同步（周期 prepare/区块/实体重推），使门后内饰活起来。
         // 多门：每台 TARDIS 一条跟踪条目，互不覆盖。
         StpShadowSync.trackTardis(playerId, data.id(), data.interiorPos());
+
         ResourceKey<Level> key = ResourceKey.create(
                 Registries.DIMENSION, TardisDimensions.dimensionIdFor(data.id()));
         ServerLevel level = TardisDimensions.MANAGER.getOrCreate(server, key);
 
-        sendPrepare(server, player, data.id(), key, false, StpConfig.TARDIS_PRELOAD_RADIUS);
+        sendPrepare(server, player, interiorSession(data.id()), key, false, StpConfig.TARDIS_PRELOAD_RADIUS);
+
         if (level != null && data.interiorPos() != null) {
             BlockPos interior = data.interiorPos();
             // 触发时刻远档入队（见方法注释：内饰档位塌缩，等价满档）
@@ -133,6 +137,49 @@ public final class StpManager {
         sendPrepare(server, player, sessionId, targetDim, true, 0);
     }
 
+    // ---- 内饰换代：让客户端池整体作废重建 ----
+
+    /** 内饰代数：每次换内饰 +1，会话 id 随之变化 → 客户端 onPrepare 判不可复用，弃旧建新。 */
+    private static final Map<UUID, Integer> INTERIOR_GEN = new ConcurrentHashMap<>();
+
+    /** 内饰维度的会话 id。未换过内饰 = tardisId（兼容旧存档与旧客户端）。 */
+    public static UUID interiorSession(UUID tardisId) {
+        int gen = INTERIOR_GEN.getOrDefault(tardisId, 0);
+        return gen == 0 ? tardisId
+                : new UUID(tardisId.getMostSignificantBits(),
+                tardisId.getLeastSignificantBits() ^ (gen * 0x9E3779B97F4A7C15L));
+    }
+
+    /**
+     * 内饰重建完成后调用：作废该维度编码缓存与所有玩家的泵流，换会话 id 重推 prepare
+     * （客户端据此弃掉整份旧池数据），并立即全量铺块 + 强制实体快照。
+     */
+    public static void onInteriorChanged(MinecraftServer server, TardisData data) {
+        UUID tardisId = data.id();
+        INTERIOR_GEN.merge(tardisId, 1, Integer::sum);
+        ResourceKey<Level> dim = ResourceKey.create(
+                Registries.DIMENSION, TardisDimensions.dimensionIdFor(tardisId));
+        CHUNK_CACHE.keySet().removeIf(k -> k.dim().equals(dim));
+        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+            if (!StpServerState.getPreloaded(player.getUUID()).contains(tardisId)) continue;
+            StpChunkPump.clear(player.getUUID(), dim);
+            if (data.interiorPos() == null) continue;
+            StpShadowSync.trackTardis(player.getUUID(), tardisId, data.interiorPos());
+            ServerLevel level = server.getLevel(dim);
+            if (level == null) continue;
+            sendPrepare(server, player, interiorSession(tardisId), dim, false, StpConfig.TARDIS_PRELOAD_RADIUS);
+            StpChunkPump.enqueueRadius(player, level, data.interiorPos().getX(), data.interiorPos().getZ(),
+                    StpConfig.TARDIS_PRELOAD_RADIUS);
+            requestEntitySnapshot(server, level, data.interiorPos().getX(), data.interiorPos().getZ(), player, true);
+        }
+    }
+
+    /** 穿门瞬间的内饰 prepare：会话 id 必须与池条目一致，否则客户端会弃池重建（黑屏回退）。 */
+    public static void notifyEnteringInterior(ServerPlayer player, TardisData data) {
+        notifyEntering(player, interiorSession(data.id()),
+                ResourceKey.create(Registries.DIMENSION, TardisDimensions.dimensionIdFor(data.id())));
+    }
+
     // 实体快照泵：END_SERVER_TICK
 
     /** 快照时钟：每 server tick +1，dueTick 的基准。 */
@@ -150,16 +197,19 @@ public final class StpManager {
     static void endServerTick(MinecraftServer server) {
         snapshotClock++;
         if (PENDING_SNAPSHOTS.isEmpty()) return;
+
         // 暖机预算是「全服每 tick」不是「每条每 tick」：多门同时触发时
         // 叠成 N×4 次同步 getChunk/tick——首接近最强尖峰源。
         int warmupBudget = PendingSnapshot.WARMUP_TOTAL_PER_TICK;
         for (Iterator<PendingSnapshot> it = PENDING_SNAPSHOTS.iterator(); it.hasNext(); ) {
             PendingSnapshot p = it.next();
+
             // 断线（或重连换实例）直接丢弃，不发死人包
             if (server.getPlayerList().getPlayer(p.player.getUUID()) != p.player) {
                 it.remove();
                 continue;
             }
+
             // 阶段一：暖机（预算闸只管这里）
             if (p.dueTick < 0) {
                 if (warmupBudget <= 0) continue;
@@ -175,6 +225,7 @@ public final class StpManager {
                 }
                 continue;
             }
+
             // 阶段二：到期收集
             if (p.dueTick > snapshotClock) continue;
             it.remove();
@@ -227,16 +278,17 @@ public final class StpManager {
     public static void requestPreloadWorld(MinecraftServer server, ServerPlayer player, ResourceKey<Level> worldDim, int centerX, int centerZ) {
         // 需求集合 − 玩家所在维度：自己脚下的维度永远不进池
         if (worldDim.equals(player.level().dimension())) return;
+
         UUID playerId = player.getUUID();
         long now = System.currentTimeMillis();
         WorldRequest prev = LAST_WORLD_REQUEST.get(playerId);
-        boolean moved = prev == null || !prev.dim().equals(worldDim)
-                || prev.x() != centerX || prev.z() != centerZ;
-        boolean inFlight = prev != null && prev.dim().equals(worldDim)
-                && moved && now - prev.atMs() < MOTION_RESEND_MS;
+        boolean moved = prev == null || !prev.dim().equals(worldDim) || prev.x() != centerX || prev.z() != centerZ;
+        boolean inFlight = prev != null && prev.dim().equals(worldDim) && moved && now - prev.atMs() < MOTION_RESEND_MS;
+
         // 锚点跟踪永远更新：影世界/增量/票据都以它为中心
         StpShadowSync.trackWorld(playerId, worldDim, centerX, centerZ);
         LAST_WORLD_REQUEST.put(playerId, new WorldRequest(worldDim, centerX, centerZ, moved ? now : prev.atMs()));
+
         if (inFlight) {
             MOTION_PLAYERS.add(playerId);
             ServerLevel level = server.getLevel(worldDim);
@@ -246,6 +298,7 @@ public final class StpManager {
             StpChunkPump.expandTo(player, level, centerX, centerZ, MOTION_RADIUS);
             return;
         }
+
         MOTION_PLAYERS.remove(playerId);
         // 停稳或新落点：满档流程（expandTo 幂等；快照有节流）
         sendPrepare(server, player, playerId, worldDim, false, StpConfig.WORLD_PRELOAD_RADIUS);
@@ -277,17 +330,21 @@ public final class StpManager {
     static void sendPrepare(MinecraftServer server, ServerPlayer player, UUID sessionId, ResourceKey<Level> targetDim, boolean enterNow, int preloadRadiusChunks) {
         // 需求集合 − 玩家所在维度：预载流永远不朝玩家自己脚下的维度发
         if (!enterNow && targetDim.equals(player.level().dimension())) return;
+
         UUID tardisId = TardisManager.tardisIdFromDimension(targetDim);
         if (tardisId != null && TardisManager.get(server, tardisId) == null) {
             return; // 已注销：不为死引用重建/推流
         }
+
         ServerLevel target = server.getLevel(targetDim);
         if (target == null) {
             target = TardisDimensions.MANAGER.getOrCreate(server, targetDim);
             if (target == null) return;
         }
+
         ResourceKey<DimensionType> dimTypeKey = target.dimensionTypeRegistration().unwrapKey().orElse(null);
         if (dimTypeKey == null) return;
+
         ServerPlayNetworking.send(player, new StpPackets.StpPrepareS2C(
                 sessionId,
                 targetDim.identifier(),
@@ -314,6 +371,7 @@ public final class StpManager {
      */
     private static void sendEntitySnapshot(ServerPlayer player, ServerLevel level, int centerX, int centerZ) {
         if (level.dimension().equals(player.level().dimension())) return;
+
         double r = ENTITY_SNAPSHOT_RADIUS;
         int minCX = (centerX - (int) r) >> 4;
         int maxCX = (centerX + (int) r) >> 4;
@@ -324,12 +382,14 @@ public final class StpManager {
                 level.getChunk(cx, cz);
             }
         }
+
         AABB box = new AABB(centerX - r, level.getMinY(), centerZ - r, centerX + r, level.getMaxY(), centerZ + r);
         List<Entity> collected = new ArrayList<>();
         for (Entity e : level.getEntities((Entity) null, box)) {
             if (e.isSpectator() || !e.isAlive() || e.isPassenger()) continue;
             collected.add(e);
         }
+
         byte[] data;
         try (ProblemReporter.ScopedCollector reporter = new ProblemReporter.ScopedCollector(LOGGER)) {
             TagValueOutput out = TagValueOutput.createWithContext(reporter, level.registryAccess());
@@ -352,16 +412,20 @@ public final class StpManager {
             NbtIo.writeCompressed(out.buildResult(), bos);
             data = bos.toByteArray();
         } catch (Throwable t) {
-            StpConfig.warn("entity snapshot encode failed for {}: {}", StpConfig.name(level.dimension().identifier()), t.toString());
+            StpConfig.warn("entity snapshot encode failed for {}: {}",
+                    StpConfig.name(level.dimension().identifier()), t.toString());
             return;
         }
+
         ServerPlayNetworking.send(player, new StpPackets.StpEntitiesS2C(
                 level.dimension().identifier(), data));
-        StpConfig.debug("entity snapshot: {} entities, {} bytes → {}", collected.size(), data.length, StpConfig.name(level.dimension().identifier()));
+        StpConfig.debug("entity snapshot: {} entities, {} bytes → {}",
+                collected.size(), data.length, StpConfig.name(level.dimension().identifier()));
     }
 
     public static void sendChunk(MinecraftServer server, ServerPlayer player, ServerLevel level, ChunkPos pos) {
         if (level.dimension().equals(player.level().dimension())) return; // 交接后该维度归 vanilla 流
+
         byte[] data = encodeChunk(server, level, pos);
         if (data == null) return;
         ServerPlayNetworking.send(player, new StpPackets.StpChunkS2C(
@@ -379,8 +443,10 @@ public final class StpManager {
      * 再收集——客户端本来就按「区块排空」门控快照应用，晚几 tick 收集零损失。
      */
     private static final class PendingSnapshot {
+
         /** 每 tick 至多强载的区块数，与 {@link StpConfig#CHUNK_SEND_PER_TICK} 对齐。 */
         static final int WARMUP_PER_TICK = 4;
+
         /** 全服每 tick 暖机总预算（跨全部待发快照分摊）。单条上限仍为
          * WARMUP_PER_TICK；总闸防多门并发把同步 getChunk 堆成单拍尖峰。
          * 单门时 min(8, 4) = 4。 */
@@ -451,11 +517,18 @@ public final class StpManager {
      * 10s 周期重推不受节流影响。
      */
     static void requestEntitySnapshot(MinecraftServer server, ServerLevel level, int centerX, int centerZ, ServerPlayer player) {
+        requestEntitySnapshot(server, level, centerX, centerZ, player, false);
+    }
+
+    /** force=true 绕过 5s 节流（换代重建后立即要一份新快照）。 */
+    static void requestEntitySnapshot(MinecraftServer server, ServerLevel level, int centerX, int centerZ,
+                                      ServerPlayer player, boolean force) {
         UUID playerId = player.getUUID();
         long now = System.currentTimeMillis();
         Map<ResourceKey<Level>, Long> perDim = LAST_SNAPSHOT_MS.computeIfAbsent(playerId, k -> new ConcurrentHashMap<>());
         Long last = perDim.get(level.dimension());
-        if (last != null && now - last < SNAPSHOT_MIN_INTERVAL_MS) return;
+        if (!force && last != null && now - last < SNAPSHOT_MIN_INTERVAL_MS) return;
+
         // 同维度旧快照作废：新锚点的才有意义
         PENDING_SNAPSHOTS.removeIf(p -> p.player == player && p.dim().equals(level.dimension()));
         perDim.put(level.dimension(), now);
@@ -483,9 +556,11 @@ public final class StpManager {
         if (cached != null && now - cached.atMs <= CHUNK_CACHE_TTL_MS) {
             return cached.data;
         }
+
         try {
             LevelChunk chunk = level.getChunkSource().getChunkNow(pos.x(), pos.z());
             if (chunk == null) return null; // 未加载：等暖机票据拉起，下轮再发
+
             ClientboundLevelChunkWithLightPacket pkt = new ClientboundLevelChunkWithLightPacket(
                     chunk, level.getLightEngine(), null, null);
             RegistryFriendlyByteBuf buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), server.registryAccess());
@@ -496,11 +571,15 @@ public final class StpManager {
             } finally {
                 buf.release();
             }
+
             if (CHUNK_CACHE.size() >= CHUNK_CACHE_MAX) {
                 CHUNK_CACHE.values().removeIf(c -> now - c.atMs > CHUNK_CACHE_TTL_MS);
                 if (CHUNK_CACHE.size() >= CHUNK_CACHE_MAX) CHUNK_CACHE.clear();
             }
             CHUNK_CACHE.put(key, new CachedChunk(data, now));
+            if ((++cachePutCounter & 63) == 0) { // 每 64 次写入清一次过期，稳态不贴上限
+                CHUNK_CACHE.values().removeIf(c -> now - c.atMs > CHUNK_CACHE_TTL_MS);
+            }
             return data;
         } catch (Throwable t) {
             StpConfig.warn("encodeChunk {}/{} failed: {}", pos.x(), pos.z(), t.toString());

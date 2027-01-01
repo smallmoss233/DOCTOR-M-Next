@@ -31,7 +31,7 @@ public class DOCTOR_M implements ModInitializer {
 
     @Override
     public void onInitialize() {
-        LOGGER.info("[DM] DOCTOR M initializing...");
+        LOGGER.info("DOCTOR M initializing...");
 
         DMBlocks.register();
         DMItems.register();
@@ -80,7 +80,7 @@ public class DOCTOR_M implements ModInitializer {
                 })
         );
 
-        LOGGER.info("[DM] DOCTOR M initialized.");
+        LOGGER.info("DOCTOR M initialized.");
     }
 
     public static Identifier id(String path) {

@@ -74,6 +74,8 @@ import java.util.zip.CRC32;
  * 摘 CRC（否则重发被永久去重成洞）+ bump revision 让门户重烘。这是 vanilla
  * 「SetChunkCacheCenter + ForgetLevelChunk」语义的客户端复刻：服务端沿 RWF 飞行路径
  * 乱灌时，池内存上限 = 窗口大小，与飞行距离无关。
+ * <b>内存吃紧时窗口收缩到门周围 {@link #MEMORY_SQUEEZE_RADIUS} 圈</b>：只保门景与
+ * 交接就绪门槛，其余区块等内存回缓后由服务端重灌（出窗块不入 CRC，天然可重收）。
  *
  * <p><b>保鲜时钟</b>：{@code lastTouchMs} 是唯一过期时钟。touch 点 = prepare 重发、
  * 门户 keepAliveFor、该维度窗口内区块 / 实体流数据——prepare 断供时只要实体流还在发条目
@@ -157,43 +159,66 @@ public final class StpClientState {
     /** 出窗块告警节流：同一维度 10s 一条。 */
     private static final long FAR_WARN_INTERVAL_MS = 10_000L;
 
+    /** 内存吃紧时的收块半径（区块）：门所在块 + 邻块。保住交接就绪门槛（chunkCrc 非空）。 */
+    private static final int MEMORY_SQUEEZE_RADIUS = 1;
+
+    /** 实体快照队列上限：超限丢最旧，防快照洪峰堆积。 */
+    private static final int PENDING_ENTITIES_CAP = 8;
+
+    /** 内存告警节流：全局 10s 一条。 */
+    private static volatile long lastMemoryWarnMs;
+
     /** animateTick 兜底中心 Y（世界坐标）。 */
     private static final int AMBIENT_TICK_FALLBACK_Y = 64;
 
     // ---- Prepared：池内单条目 ----
+
     private static final class Prepared {
         final UUID sessionId;
         final ResourceKey<Level> dimension;
         final ResourceKey<DimensionType> dimensionType;
         final ClientLevel level;
         final ClientLevel.ClientLevelData levelData;
+
         /** 对侧 dayTime 快照；-1 = 未同步。每 tick 本地 +1，prepare 重发作真值覆盖。 */
         volatile long dayTime = -1;
         volatile long lastTouchMs;
+
         /** 区块版本号：区块写入/光照排空/出窗释放时自增，驱动门户重烘。实体换血不 bump。 */
         volatile int chunkRevision;
+
         /** 光照引擎有积压时置位；排空翻回 false 并 bump 一次 revision。 */
         volatile boolean lightPumpDirty;
+
         /** 区块内容指纹（重灌去重）。onChunkData 可能在网络线程，须并发容器。出窗释放时同步摘除。 */
         final Map<Long, Integer> chunkCrc = new ConcurrentHashMap<>();
+
         /** 当前真正落在这块 level 里的区块 key（主线程独占）。窗口释放的事实来源。 */
         final Set<Long> liveChunks = new HashSet<>();
+
         /** 保留窗口半径（区块数，切比雪夫）。min(level 的 chunkRadius, StpConfig.POOL_WINDOW_CHUNKS)。 */
         int keepRadius = DEFAULT_KEEP_RADIUS;
+
         /** 注入的快照实体。主线程增删。 */
         final List<Entity> injectedEntities = new ArrayList<>();
+
         /** 天气强度快照（0=晴）。 */
         volatile float rainStrength;
+
         /** 雷强度快照：S2C payload 暂未携带，恒 0（要闪电再加字段）。 */
         volatile float thunderStrength;
+
         /** 权威视中心（区块坐标）。首锚 = 门对侧；没锚时首块兜底。门挪出窗口时跟着挪。 */
         volatile boolean viewCenterSet;
         volatile int centerChunkX, centerChunkZ;
+
         /** 快照落地前积压的增量，落地后回放。 */
         final Map<UUID, StpPackets.StpEntityDeltaS2C.Entry> pendingDelta = new LinkedHashMap<>();
+
         /** 增量目标备忘录。主线程独占。 */
         final Map<UUID, AppliedTarget> lastTarget = new HashMap<>();
         int memoSkips;
+
         /** 独立粒子引擎：隔离预载维度粒子。 */
         public final ParticleEngine particleEngine;
 
@@ -213,12 +238,6 @@ public final class StpClientState {
 
         boolean isExpired(long nowMs) {
             return nowMs - lastTouchMs > StpConfig.PREPARE_TIMEOUT_MS;
-        }
-
-        /** 切比雪夫距离 ≤ keepRadius 即在窗口内。viewCenterSet=false 时全算在窗（首块兜底前不设闸）。 */
-        boolean inWindow(int chunkX, int chunkZ) {
-            if (!viewCenterSet) return true;
-            return StpClientState.inWindow(chunkX, chunkZ, centerChunkX, centerChunkZ, keepRadius);
         }
     }
 
@@ -243,11 +262,66 @@ public final class StpClientState {
         return inWindow(keyX(key), keyZ(key), cx, cz, r);
     }
 
+    // ---- 内存感知收块 ----
+
+    /** 真实可用堆 = 已分配内空闲 + 尚未向 JVM 要的额度（max−total）。
+     *  只看 freeMemory 会把 GC 前的正常低谷误判成内存紧张。 */
+    private static long availableHeap() {
+        Runtime rt = Runtime.getRuntime();
+        return rt.freeMemory() + (rt.maxMemory() - rt.totalMemory());
+    }
+
+    /** 入队内存闸：可用堆低于 max(128MB, maxMemory/16) 视为「可能紧张」。 */
+    private static long intakeMemoryFloor() {
+        return Math.max(128L << 20, Runtime.getRuntime().maxMemory() / 16);
+    }
+
+    /** 持续压力判定：读数连续 5s 低于闸值才算真紧。单次低谷是 GC 节律，
+     *  靠它防抖——闸门抖动的代价就是收块窗口反复横跳、池永远铺不满。 */
+    private static volatile long lowMemorySinceMs;
+
+    private static boolean lowMemoryForIntake() {
+        if (availableHeap() >= intakeMemoryFloor()) {
+            lowMemorySinceMs = 0L;
+            return false;
+        }
+        long now = System.currentTimeMillis();
+        if (lowMemorySinceMs == 0L) lowMemorySinceMs = now;
+        return now - lowMemorySinceMs >= 5_000L;
+    }
+
+    /** 收块半径：只节流「新 intake」。已落盘区块永不被内存收缩驱逐——
+     *  驱逐会摘 CRC，服务端要等 30s 全量洪泛才重发，铺窗进度直接清零。 */
+    private static int intakeRadius(Prepared p) {
+        if (lowMemoryForIntake()) {
+            warnMemorySqueezed();
+            return Math.min(p.keepRadius, MEMORY_SQUEEZE_RADIUS);
+        }
+        return p.keepRadius;
+    }
+
+    /** 收块准入：首块前不设闸（首块即中心）；之后按（可能收缩的）intake 半径。 */
+    private static boolean admitted(Prepared p, int x, int z) {
+        if (!p.viewCenterSet) return true;
+        return inWindow(x, z, p.centerChunkX, p.centerChunkZ, intakeRadius(p));
+    }
+
+    private static void warnMemorySqueezed() {
+        long now = System.currentTimeMillis();
+        if (now - lastMemoryWarnMs < 10_000L) return;
+        lastMemoryWarnMs = now;
+        StpConfig.warn("client heap low (available {}MB, sustained 5s); throttling pool intake to door chunks (radius {})",
+                availableHeap() >> 20, MEMORY_SQUEEZE_RADIUS);
+    }
+
     // ---- 池与交接意图 ----
+
     private static final Map<ResourceKey<Level>, Prepared> POOL = new ConcurrentHashMap<>();
+
     /** 交接门只认它，不认「池里有没有条目」（否则劫持非 STP 传送）。 */
     private static volatile ResourceKey<Level> stpIntentDim;
     private static volatile long stpIntentMs;
+
     /** 已交接的 level：观察窗锚点 + 队列残留区块的直写目标。 */
     private static volatile ClientLevel handedOver;
     private static volatile long handedOverMs;
@@ -259,6 +333,7 @@ public final class StpClientState {
 
     /** 跳屏标志：handleRespawn HEAD 上膛、startWaitingForNewLevel 内消费。三层防泄漏。 */
     private static volatile boolean pendingOverlaySkip;
+
     /** 预载 viewCenter（chunkKey 打包，0 = 未设）：交接瞬间打进重置后的新 cache。 */
     private static volatile long pendingHandoverCenter;
 
@@ -296,6 +371,7 @@ public final class StpClientState {
     }
 
     // ---- 门户渲染查询口（按维度，杜绝错画别门）----
+
     public static ClientLevel portalLevelFor(Identifier dimensionId) {
         Prepared p = POOL.get(keyOf(dimensionId));
         return p == null ? null : p.level;
@@ -329,21 +405,29 @@ public final class StpClientState {
     }
 
     // ---- prepare 包（按维度路由进池）----
+
     public static void onPrepare(StpPackets.StpPrepareS2C payload) {
         ResourceKey<Level> dim = keyOf(payload.dimensionId());
         Prepared current = POOL.get(dim);
-        boolean reusable = current != null && !current.isExpired(System.currentTimeMillis()) && payload.sessionId().equals(current.sessionId) && payload.dimensionTypeId().equals(current.dimensionType.identifier());
+
+        boolean reusable = current != null
+                && !current.isExpired(System.currentTimeMillis())
+                && payload.sessionId().equals(current.sessionId)
+                && payload.dimensionTypeId().equals(current.dimensionType.identifier());
+
         if (reusable) {
             current.dayTime = payload.dayTime();
             current.rainStrength = payload.rainStrength();
             current.touch();
         } else {
             if (current != null) disposePrepared(current);
+            purgePendingChunks(dim); // 换代：清掉排队中的旧区块，防灌进新池
             if (!build(payload, dim)) {
                 if (payload.enterNow()) abandonStpIntent(); // build 失败不留半上膛状态
                 return;
             }
         }
+
         if (payload.enterNow()) {
             stpIntentDim = POOL.containsKey(dim) ? dim : null;
             stpIntentMs = System.currentTimeMillis();
@@ -354,6 +438,7 @@ public final class StpClientState {
         Minecraft mc = Minecraft.getInstance();
         ClientPacketListener conn = mc.getConnection();
         if (conn == null) return false;
+
         var dimTypeReg = conn.registryAccess().lookupOrThrow(Registries.DIMENSION_TYPE);
         ResourceKey<DimensionType> dimTypeKey = ResourceKey.create(Registries.DIMENSION_TYPE, payload.dimensionTypeId());
         var holderOpt = dimTypeReg.get(dimTypeKey);
@@ -361,15 +446,18 @@ public final class StpClientState {
             StpConfig.warn("dimension type {} not found; cannot prebuild", payload.dimensionTypeId());
             return false;
         }
+
         ClientLevel.ClientLevelData levelData = new ClientLevel.ClientLevelData(
                 mc.level != null ? mc.level.getDifficulty() : Difficulty.NORMAL, false, false);
         int serverChunkRadius = ((ClientPacketListenerAccessor) conn).doctor_m$getServerChunkRadius();
         int simDist = ((ClientPacketListenerAccessor) conn).doctor_m$getServerSimulationDistance();
+
         // prepared 影世界的 chunkRadius 不跟主世界视距：池窗口由 keepRadius
         // （POOL_WINDOW_CHUNKS）独立决定，视距 16 时 prepared level 白背一圈半径派生结构。
         // 两个 ClientLevel 并存是本 mod 常态，这里是基线 commit 的免费折扣。
         // 门后雾若读 level 半径会缩到窗口 + CHUNK_RADIUS_MARGIN 档——窗口本来就只有 8，属预期。
         int chunkRadius = Math.min(serverChunkRadius, StpConfig.POOL_WINDOW_CHUNKS + CHUNK_RADIUS_MARGIN);
+
         try {
             // extractor 实参传主提取器：门户上下文会临时换掉、close 时还回
             ClientLevel level = new ClientLevel(conn, levelData, dim, holderOpt.get(), chunkRadius, simDist, mc.levelExtractor, false, payload.biomeZoomSeed(), payload.seaLevel());
@@ -378,7 +466,8 @@ public final class StpClientState {
             p.rainStrength = payload.rainStrength();
             p.keepRadius = Math.max(1, Math.min(chunkRadius, StpConfig.POOL_WINDOW_CHUNKS));
             POOL.put(dim, p); // 关键调用点：池条目创建（一个维度一条）
-            StpConfig.info("prebuilt ClientLevel for {} (chunkRadius={}, simDist={}, keepRadius={})", payload.dimensionId(), chunkRadius, simDist, p.keepRadius);
+            StpConfig.debug("prebuilt ClientLevel for {} (chunkRadius={}, simDist={}, keepRadius={})",
+                    payload.dimensionId(), chunkRadius, simDist, p.keepRadius);
             return true;
         } catch (Throwable t) {
             StpConfig.warn("prebuilding ClientLevel for {} failed", payload.dimensionId(), t);
@@ -409,13 +498,14 @@ public final class StpClientState {
         p.lastTarget.clear();
         p.pendingDelta.clear();
         p.chunkCrc.clear();
+
         // native 释放主战场：ctx 的 LevelRenderer/extractor
         //（26.3 反编译确认：ClientLevel 本身无 close、无 native——chunkSource/
         // entityStorage 全是堆，extractor 由外部持有；摘掉引用后整图随 GC 回收）
         PortalDimRenderContext.closeFor(p.dimension);
+
         // 堆侧提前释放（卫生，非必需）：逐块走 vanilla unload 同款语义
         // ——drop + setLightEnabled(false) + 实体停 tick，与 evictChunk 同一套已验证 API
-
         ClientChunkCache cache = p.level.getChunkSource();
         for (long key : new ArrayList<>(p.liveChunks)) {
             int x = keyX(key), z = keyZ(key);
@@ -432,7 +522,6 @@ public final class StpClientState {
             }
         }
         p.liveChunks.clear();
-
     }
 
     public static boolean isPoolLevel(ClientLevel level) {
@@ -452,9 +541,11 @@ public final class StpClientState {
     }
 
     // ---- 区块数据（按维度路由）----
+
     private record PendingChunk(int x, int z, ResourceKey<Level> dim, ClientboundLevelChunkPacketData data, ClientboundLightUpdatePacketData light) {}
 
     private static final ConcurrentLinkedQueue<PendingChunk> PENDING = new ConcurrentLinkedQueue<>();
+
     /** O(1) 计数器：CLQ.size() 是 O(n) 遍历。软上限语义，微小漂移可接受。 */
     private static final AtomicInteger PENDING_COUNT = new AtomicInteger();
 
@@ -469,26 +560,43 @@ public final class StpClientState {
         return pc;
     }
 
+    /** 换代重建前清掉该维度排队中的旧区块（同步维护计数器）。 */
+    private static void purgePendingChunks(ResourceKey<Level> dim) {
+        int removed = 0;
+        for (Iterator<PendingChunk> it = PENDING.iterator(); it.hasNext(); ) {
+            if (it.next().dim().equals(dim)) {
+                it.remove();
+                removed++;
+            }
+        }
+        if (removed > 0) PENDING_COUNT.addAndGet(-removed);
+    }
+
     public static void onChunkData(StpPackets.StpChunkS2C payload) {
         Prepared target = POOL.get(keyOf(payload.dimensionId()));
         if (target == null || target.isExpired(System.currentTimeMillis())) {
             warnDrop("chunk", payload.dimensionId(), target != null);
             return;
         }
+
         // 出窗闸：服务端沿 RWF 飞行路径灌的远处块在这里就不进内存——不解码、不入队、不 touch。
+        // 内存吃紧时窗口同步收缩（admitted 内部判定），只放行门周围一小圈。
         // 良性数据竞争（网络线程读 volatile center / int 半径），同 viewCenter 兜底的既有纪律。
-        if (!target.inWindow(payload.chunkX(), payload.chunkZ())) {
+        if (!admitted(target, payload.chunkX(), payload.chunkZ())) {
             warnFarChunk(target, payload.chunkX(), payload.chunkZ());
             return;
         }
         target.touch();
+
         Minecraft mc = Minecraft.getInstance();
         ClientPacketListener conn = mc.getConnection();
         if (conn == null) return;
+
         try {
             RegistryFriendlyByteBuf buf = new RegistryFriendlyByteBuf(
                     Unpooled.wrappedBuffer(payload.packetData()), conn.registryAccess());
             ClientboundLevelChunkWithLightPacket pkt = ClientboundLevelChunkWithLightPacket.STREAM_CODEC.decode(buf);
+
             // viewCenter 兜底：首块即中心。已知良性数据竞争（网络线程写 int），不为它加同步
             if (!target.viewCenterSet) {
                 target.centerChunkX = pkt.x();
@@ -496,17 +604,24 @@ public final class StpClientState {
                 target.level.getChunkSource().updateViewCenter(pkt.x(), pkt.z());
                 target.viewCenterSet = true;
             }
+
             Long key = chunkKey(pkt.x(), pkt.z());
             int crc = chunkFingerprint(payload.packetData());
             Integer prev = target.chunkCrc.get(key);
             if (prev != null && prev == crc) return; // 重灌未变区块在此拦截
-            // 溢出丢包必须同步撤销指纹，否则同内容重发被永久去重（门里永久空洞）
-            while (PENDING_COUNT.get() >= StpConfig.CLIENT_QUEUE_LIMIT) {
+
+            // 溢出丢包必须同步撤销指纹，否则同内容重发被永久去重（门里永久空洞）。
+            // 内存吃紧时队列上限同步收缩，入站压力跟着降。
+            int queueLimit = lowMemoryForIntake()
+                    ? Math.max(16, StpConfig.CLIENT_QUEUE_LIMIT / 4)
+                    : StpConfig.CLIENT_QUEUE_LIMIT;
+            while (PENDING_COUNT.get() >= queueLimit) {
                 PendingChunk dropped = dequeueChunk();
                 if (dropped == null) break;
                 Prepared dp = POOL.get(dropped.dim());
                 if (dp != null) dp.chunkCrc.remove(chunkKey(dropped.x(), dropped.z()));
             }
+
             target.chunkCrc.put(key, crc);
             enqueueChunk(new PendingChunk(pkt.x(), pkt.z(), target.dimension, pkt.chunkData(), pkt.lightData()));
         } catch (Throwable t) {
@@ -542,12 +657,14 @@ public final class StpClientState {
     /**
      * 窗口扫描：把 liveChunks 里出窗的块释放掉。每 tick 跑（在 tick 的早退判定之前），
      * 限 {@code POOL_EVICT_PER_TICK} 个/tick 防帧尖峰；超过预算的下 tick 继续。
+     * 内存吃紧时按收缩后的半径扫——远块主动让位给门景。
      */
     private static void sweepWindows() {
         int budget = Math.max(1, StpConfig.POOL_EVICT_PER_TICK);
         for (Prepared p : POOL.values()) {
             if (p.liveChunks.isEmpty() || !p.viewCenterSet) continue;
-            int cx = p.centerChunkX, cz = p.centerChunkZ, r = p.keepRadius;
+            int cx = p.centerChunkX, cz = p.centerChunkZ;
+            int r = p.keepRadius;
             ArrayList<Long> out = null;
             for (Long key : p.liveChunks) {
                 if (inWindow(key, cx, cz, r)) continue;
@@ -562,9 +679,11 @@ public final class StpClientState {
     }
 
     // ---- 实体快照（按维度路由）----
+
     private record PendingEntities(ResourceKey<Level> dim, CompoundTag root) {}
 
     private static final ConcurrentLinkedQueue<PendingEntities> PENDING_ENTITIES = new ConcurrentLinkedQueue();
+
     /** 快照实体 ID 空间：{@link #SNAPSHOT_ENTITY_ID_BASE} 起步，与真实实体 ID 不碰撞。 */
     private static final AtomicInteger SNAPSHOT_ENTITY_IDS = new AtomicInteger(SNAPSHOT_ENTITY_ID_BASE);
 
@@ -578,6 +697,9 @@ public final class StpClientState {
         try {
             CompoundTag root = NbtIo.readCompressed(
                     new ByteArrayInputStream(payload.nbtData()), NbtAccounter.unlimitedHeap());
+            while (PENDING_ENTITIES.size() >= PENDING_ENTITIES_CAP) {
+                PENDING_ENTITIES.poll(); // 超限丢最旧，防快照洪峰堆积
+            }
             PENDING_ENTITIES.add(new PendingEntities(target.dimension, root));
         } catch (Throwable t) {
             StpConfig.warn("decoding entity snapshot failed", t);
@@ -611,9 +733,11 @@ public final class StpClientState {
             return;
         }
         if (loaded.isEmpty() && declared > 0) {
-            StpConfig.warn("entity snapshot for {} decoded {} but built 0; keeping {} existing", p.dimension.identifier(), declared, p.injectedEntities.size());
+            StpConfig.warn("entity snapshot for {} decoded {} but built 0; keeping {} existing",
+                    p.dimension.identifier(), declared, p.injectedEntities.size());
             return;
         }
+
         // UUID 差分换血：能留的留，护住插值/姿态状态
         Map<UUID, Entity> oldRoots = new HashMap<>();
         for (Entity old : p.injectedEntities) {
@@ -627,6 +751,7 @@ public final class StpClientState {
         // IdentityHashSet：loadEntitiesRecursive 的返回列表可能已含乘客，防重复注册
         Set<Entity> registered = Collections.newSetFromMap(new IdentityHashMap<>());
         int added = 0, removed = 0, keptCount = 0;
+
         // 1. 移除：快照里已消失的根（连乘客一起摘）
         for (Entity oldRoot : oldRoots.values()) {
             if (!newRootIds.contains(oldRoot.getUUID())) {
@@ -671,9 +796,11 @@ public final class StpClientState {
         p.injectedEntities.clear();
         p.injectedEntities.addAll(newRegistry);
         if (added == 0 && !loaded.isEmpty() && oldRoots.isEmpty()) {
-            StpConfig.warn("snapshot swap {}: built {} but injected 0 — addEntity path suspect", p.dimension.identifier(), loaded.size());
+            StpConfig.warn("snapshot swap {}: built {} but injected 0 — addEntity path suspect",
+                    p.dimension.identifier(), loaded.size());
         }
         // 换血不 bump revision：实体是活体层，不进网格（bump = 33³ mesh + VBO 重传纯浪费）
+
         // 回放快照落地前积压的增量
         if (!p.pendingDelta.isEmpty()) {
             for (StpPackets.StpEntityDeltaS2C.Entry en : p.pendingDelta.values()) {
@@ -726,11 +853,14 @@ public final class StpClientState {
     }
 
     // ---- 实体增量流（按维度路由）----
+
     private record PendingDelta(ResourceKey<Level> dim, StpPackets.StpEntityDeltaS2C payload) {}
 
     private static final ConcurrentLinkedQueue<PendingDelta> PENDING_DELTAS = new ConcurrentLinkedQueue();
+
     /** v2 事件位掩码：带事件的条目豁免备忘录。 */
-    private static final byte EVENT_BITS = (byte) (StpPackets.StpEntityDeltaS2C.FLAG_SWING | StpPackets.StpEntityDeltaS2C.FLAG_HURT | StpPackets.StpEntityDeltaS2C.FLAG_DEAD);
+    private static final byte EVENT_BITS = (byte) (StpPackets.StpEntityDeltaS2C.FLAG_SWING
+            | StpPackets.StpEntityDeltaS2C.FLAG_HURT | StpPackets.StpEntityDeltaS2C.FLAG_DEAD);
 
     /** 全 double：accessor 返回 float 时 widening 幂等，record.equals 即「服务端这拍没动」。 */
     private record AppliedTarget(double x, double y, double z, double bodyYaw, double pitch, double headYaw, int pose, int flags) {}
@@ -795,7 +925,8 @@ public final class StpClientState {
         Vec3 pos = new Vec3(en.x(), en.y(), en.z());
         if (e.position().distanceToSqr(pos) > SNAP_DIST_SQ) {
             e.snapTo(pos, en.bodyYaw(), en.pitch());
-        } else if (e.position().distanceToSqr(pos) > POS_UNCHANGED_EPSILON_SQ || !angleClose(e.getYRot(), en.bodyYaw()) || !angleClose(e.getXRot(), en.pitch())) {
+        } else if (e.position().distanceToSqr(pos) > POS_UNCHANGED_EPSILON_SQ
+                || !angleClose(e.getYRot(), en.bodyYaw()) || !angleClose(e.getXRot(), en.pitch())) {
             e.moveOrInterpolateTo(pos, en.bodyYaw(), en.pitch());
         }
         if (!angleClose(e.getYHeadRot(), en.headYaw())) {
@@ -836,6 +967,7 @@ public final class StpClientState {
     }
 
     // ---- 影世界步进（遍历全池）----
+
     /** 每 tick：时间推进 + 实体 tick（挥拳/红闪/倒地动画在这里推进）。刻意不 touch。 */
     public static void tickShadowWorld() {
         Minecraft mc = Minecraft.getInstance();
@@ -852,7 +984,7 @@ public final class StpClientState {
             // 先推时钟再 tick 实体：实体 tick 里的动画读 gameTime。
             // 顺手补 vanilla ClientLevel.tick() 末尾的记账：环境属性缓存按 tick 失效
             //（SKY_COLOR / SKY_LIGHT_FACTOR / AMBIENT_PARTICLES 是 time-based 缓存层，
-            //  不失效就停在第一次算的值——光照贴图提取器读的正是这些）
+            // 不失效就停在第一次算的值——光照贴图提取器读的正是这些）
             try {
                 if (gameTime >= 0L) p.level.setTimeFromServer(gameTime);
                 p.level.environmentAttributes().invalidateTickCache();
@@ -894,12 +1026,15 @@ public final class StpClientState {
     }
 
     // ---- 主线程 tick（按条目应用，预算分摊）----
+
     public static void tick() {
         long now = System.currentTimeMillis();
+
         // 过期清扫必须在早退判定之前：30s 过期是池唯一回收器
         for (Prepared p : POOL.values()) {
             if (p.isExpired(now)) disposePrepared(p);
         }
+
         // 交接观察窗撤单：观察窗过期统一作废 handedOver 与无缝标志
         ClientLevel ho = handedOver;
         if (ho != null && now - handedOverMs > STP_INTENT_WINDOW_MS) {
@@ -907,11 +1042,15 @@ public final class StpClientState {
             pendingOverlaySkip = false;
             pendingHandoverCenter = 0;
         }
+
         // 出窗释放也必须在早退判定之前：中心挪了但队列空时也要收内存。记账类工作，宽限窗不拦
         sweepWindows();
+
         // 宽限窗只拦「花钱」的应用段，簿记已在上方跑完
         if (inHandoverGrace()) return;
+
         if (PENDING_COUNT.get() == 0 && PENDING_ENTITIES.isEmpty() && PENDING_DELTAS.isEmpty() && !anyLightPumpDirty()) return;
+
         int budget = StpConfig.CLIENT_APPLY_PER_TICK;
         if (budget > 0 && PENDING_COUNT.get() > 0) {
             List<PendingChunk> batch = new ArrayList<>();
@@ -942,8 +1081,8 @@ public final class StpClientState {
                     }
                     continue;
                 }
-                if (!target.inWindow(chunk.x(), chunk.z())) {
-                    // 排队期间中心挪了：不落盘，指纹同步撤销（服务端重发可再进窗）
+                if (!admitted(target, chunk.x(), chunk.z())) {
+                    // 排队期间中心挪了或内存收缩：不落盘，指纹同步撤销（服务端重发可再进窗）
                     target.chunkCrc.remove(chunkKey(chunk.x(), chunk.z()));
                     continue;
                 }
@@ -973,6 +1112,7 @@ public final class StpClientState {
             }
             for (; i < batch.size(); i++) enqueueChunk(batch.get(i));
         }
+
         // 实体快照：per 维度门控（该维度还有区块积压就先等）
         Map<ResourceKey<Level>, Integer> outstanding = new HashMap<>();
         if (PENDING_COUNT.get() > 0) {
@@ -1068,6 +1208,7 @@ public final class StpClientState {
     }
 
     // ---- 换场（供 Mixin 调用）：只摘目标维度一条，池内其余保留 ----
+
     /**
      * 交接门。判定顺序（每条 vanilla 回退路径都作废意图 + 撤销无缝标志）：
      * 无条目 → vanilla；已过期 → 弃条目；无 STP 意图（指令 tp / 其他 mod 传送 /
@@ -1115,8 +1256,9 @@ public final class StpClientState {
         PortalDimRenderContext.closeFor(requestedDimension);
         handedOver = p.level;
         handedOverMs = now;
-        handoverGraceUntilMs = now + HANDOVER_GRACE_MS; // 关键调用点：无缝交接成功（全类唯一必留的成功日志）
-        StpConfig.info("handed over prepared ClientLevel for {} (seamless)", p.dimension.identifier());
+        handoverGraceUntilMs = now + HANDOVER_GRACE_MS;
+        // 关键调用点：无缝交接成功（全类唯一必留的成功日志）
+        StpConfig.debug("handed over prepared ClientLevel for {} (seamless)", p.dimension.identifier());
         return p.level;
     }
 
@@ -1128,6 +1270,7 @@ public final class StpClientState {
     }
 
     // ---- 区块应用优先级 + 视中心权威来源（门户锚点，渲染端每帧登记）----
+
     private static final Map<ResourceKey<Level>, Set<BlockPos>> PRIORITY_ANCHORS = new ConcurrentHashMap<>();
 
     /**
@@ -1175,6 +1318,7 @@ public final class StpClientState {
     }
 
     // ---- 全局清理 ----
+
     public static void clear() {
         for (Prepared p : POOL.values()) {
             disposePrepared(p);
@@ -1192,8 +1336,10 @@ public final class StpClientState {
     }
 
     // ---- 丢包告警 ----
+
     /** 丢包告警节流：同一维度 {@link #DROP_WARN_INTERVAL_MS} 一条。 */
     private static final Map<ResourceKey<Level>, Long> DROP_WARN_MS = new ConcurrentHashMap<>();
+
     /** 出窗块告警节流：同一维度 {@link #FAR_WARN_INTERVAL_MS} 一条。服务端沿飞行路径乱灌时靠它定位。 */
     private static final Map<ResourceKey<Level>, Long> FAR_WARN_MS = new ConcurrentHashMap<>();
 
@@ -1204,7 +1350,8 @@ public final class StpClientState {
         Long prev = DROP_WARN_MS.get(dim);
         if (prev != null && now - prev < DROP_WARN_INTERVAL_MS) return;
         DROP_WARN_MS.put(dim, now);
-        StpConfig.warn("dropping {} for {} (pool entry {}); door data will go stale", what, dimId, expired ? "expired" : "missing");
+        StpConfig.warn("dropping {} for {} (pool entry {}); door data will go stale",
+                what, dimId, expired ? "expired" : "missing");
     }
 
     private static void warnFarChunk(Prepared p, int x, int z) {
@@ -1212,6 +1359,8 @@ public final class StpClientState {
         Long prev = FAR_WARN_MS.get(p.dimension);
         if (prev != null && now - prev < FAR_WARN_INTERVAL_MS) return;
         FAR_WARN_MS.put(p.dimension, now);
-        StpConfig.warn("ignoring out-of-window chunk {}/{} for {} (center {}/{}, window {}); " + "server is streaming far from the door", x, z, p.dimension.identifier(), p.centerChunkX, p.centerChunkZ, p.keepRadius);
+        StpConfig.warn("ignoring out-of-window chunk {}/{} for {} (center {}/{}, window {}); " +
+                        "server is streaming far from the door",
+                x, z, p.dimension.identifier(), p.centerChunkX, p.centerChunkZ, p.keepRadius);
     }
 }

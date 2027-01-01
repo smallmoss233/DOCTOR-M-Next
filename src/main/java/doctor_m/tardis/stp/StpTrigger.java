@@ -229,7 +229,7 @@ public final class StpTrigger {
         }
         ResourceKey<Level> dimKey = ResourceKey.create(
                 Registries.DIMENSION, TardisDimensions.dimensionIdFor(tardisId));
-        StpManager.sendPrepare(server, player, tardisId, dimKey, false, StpConfig.TARDIS_PRELOAD_RADIUS);
+        StpManager.sendPrepare(server, player, StpManager.interiorSession(tardisId), dimKey, false, StpConfig.TARDIS_PRELOAD_RADIUS);
         ServerLevel target = server.getLevel(dimKey);
         if (target != null && data.interiorPos() != null) {
             StpChunkPump.enqueueRadius(player, target, data.interiorPos().getX(), data.interiorPos().getZ(), StpConfig.TARDIS_PRELOAD_RADIUS);

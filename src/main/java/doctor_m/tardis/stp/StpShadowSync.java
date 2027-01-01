@@ -140,11 +140,11 @@ public final class StpShadowSync {
         });
     }
 
-    /** 进 TARDIS 预载：跟踪该 TARDIS 内饰维度（sessionId = tardisId）。 */
+    /** 进 TARDIS 预载：跟踪该 TARDIS 内饰维度（sessionId 随内饰代数变化，见 StpManager.interiorSession）。 */
     public static void trackTardis(UUID player, UUID tardisId, BlockPos interiorPos) {
         ResourceKey<Level> dim = ResourceKey.create(
                 Registries.DIMENSION, TardisDimensions.dimensionIdFor(tardisId));
-        track(player, dim, new TrackedEntry(dim, tardisId, interiorPos));
+        track(player, dim, new TrackedEntry(dim, StpManager.interiorSession(tardisId), interiorPos));
     }
 
     /** 出 TARDIS 预载：跟踪外壳所在维度（sessionId = playerId）。 */

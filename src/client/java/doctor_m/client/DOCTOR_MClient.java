@@ -111,6 +111,6 @@ public class DOCTOR_MClient implements ClientModInitializer {
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> ConsoleAnimationController.tick(client));
 
-        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> StpClientState.clear());
-	}
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> Minecraft.getInstance().execute(StpClientState::clear));
+    }
 }

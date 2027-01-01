@@ -6,6 +6,7 @@ import doctor_m.tardis.appearance.TardisAppearanceRegistry;
 import doctor_m.tardis.data.TardisData;
 import doctor_m.tardis.entities.RwfTardisEntity;
 import doctor_m.tardis.flight.RwfManager;
+import doctor_m.tardis.stp.StpManager;
 import mosslib.core.api.PayloadRegistrar;
 import mosslib.core.api.ServerHandlers;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;

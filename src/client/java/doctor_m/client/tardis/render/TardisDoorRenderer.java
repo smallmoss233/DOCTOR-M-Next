@@ -29,8 +29,7 @@ import java.util.WeakHashMap;
 /**
  * 门渲染器。
  */
-public class TardisDoorRenderer
-        implements BlockEntityRenderer<TardisDoorBlockEntity, TardisDoorRenderState> {
+public class TardisDoorRenderer implements BlockEntityRenderer<TardisDoorBlockEntity, TardisDoorRenderState> {
 
     private static final Direction MODEL_FACING = Direction.NORTH;
 
@@ -52,98 +51,73 @@ public class TardisDoorRenderer
     }
 
     @Override
-    public void extractRenderState(TardisDoorBlockEntity be, TardisDoorRenderState state,
-                                   float partialTicks, Vec3 cameraPos,
-                                   ModelFeatureRenderer.CrumblingOverlay breakProgress) {
+    public void extractRenderState(TardisDoorBlockEntity be, TardisDoorRenderState state, float partialTicks,
+                                   Vec3 cameraPos, ModelFeatureRenderer.CrumblingOverlay breakProgress) {
         BlockEntityRenderer.super.extractRenderState(
                 be, state, partialTicks, cameraPos, breakProgress);
-
         Identifier appId = be.getAppearance();
         state.appearanceId = appId;
         state.appearance = appId == null ? null : TardisAppearanceRegistry.get(appId);
-
         state.open = be.isOpen();
         state.exterior = be.isExterior();
         state.fadeAlpha = be.getFadeAlpha();
-
         state.counterpartPos = be.getCounterpartPos();
         state.counterpartFacing = be.getCounterpartFacing();
-
         BlockState s = be.getBlockState();
         if (s.getBlock() instanceof AbstractTardisDoorBlock) {
             state.facing = s.getValue(AbstractTardisDoorBlock.FACING);
-            state.renderThis =
-                    s.getValue(AbstractTardisDoorBlock.HALF)
-                            == net.minecraft.world.level.block.state.properties.DoubleBlockHalf.LOWER;
+            state.renderThis = s.getValue(AbstractTardisDoorBlock.HALF) == net.minecraft.world.level.block.state.properties.DoubleBlockHalf.LOWER;
         }
-
         boolean isOpen = be.isOpen();
-        boolean isGhost = be.getLevel() != Minecraft.getInstance().level;
-
         if (isOpen && state.counterpartPos != null) {
             PortalViewManager.get().trackActiveDoor(be);
         }
-
         long nowNs = System.nanoTime();
         long nowMs = Util.getMillis();
-
         AnimState anim = ANIM_STATES.get(be);
         if (anim == null) {
             anim = new AnimState();
             anim.startNs = nowNs - 5_000_000_000L;
             ANIM_STATES.put(be, anim);
         } else if (anim.lastOpen != isOpen) {
-            // 状态翻转
-            if (isGhost) {
-                anim.startNs = nowNs - 5_000_000_000L;
-            } else {
-                // 真实世界玩家按键开门，播放动画
-                anim.startNs = nowNs;
-            }
+            anim.startNs = nowNs;
         }
         anim.lastOpen = isOpen;
         anim.lastSeenMs = nowMs;
-
         if (nowMs - lastSweepMs >= STATE_TTL_MS) {
             lastSweepMs = nowMs;
             ANIM_STATES.entrySet().removeIf(e -> nowMs - e.getValue().lastSeenMs > STATE_TTL_MS);
         }
-
         state.animElapsedSec = (nowNs - anim.startNs) / 1_000_000_000f;
         state.animTarget = isOpen;
     }
 
     @Override
-    public void submit(TardisDoorRenderState state, PoseStack poseStack,
-                       SubmitNodeCollector collector, CameraRenderState camera) {
+    public void submit(TardisDoorRenderState state, PoseStack poseStack, SubmitNodeCollector collector, CameraRenderState camera) {
         if (!state.renderThis) return;
         submitDoorBody(state, poseStack, collector);
     }
 
-    private void submitDoorBody(TardisDoorRenderState state, PoseStack poseStack,
-                                SubmitNodeCollector collector) {
+    private void submitDoorBody(TardisDoorRenderState state, PoseStack poseStack, SubmitNodeCollector collector) {
         TardisAppearance app = state.appearance;
         if (app == null) return;
-
         TardisAsset asset = state.exterior ? app.exterior() : app.interior();
         if (!(asset instanceof TardisAsset.Bedrock b)) return;
-
         BedrockModelRef ref = BedrockRenderPipeline.resolve(b.geometry(), b.texture());
         if (ref == null) return;
-
         String animName = state.animTarget ? b.openAnimation() : b.closeAnimation();
-        BedrockRenderPipeline.SampledAnim sa =
-                BedrockRenderPipeline.sample(b.animation(), animName, state.animElapsedSec);
-
-        RenderType rt = state.fadeAlpha < 0.999f
-                ? RenderTypes.translucentMovingBlock()
-                : RenderTypes.cutoutMovingBlock();
-
+        BedrockRenderPipeline.SampledAnim sa = BedrockRenderPipeline.sample(b.animation(), animName, state.animElapsedSec);
+        RenderType rt = state.fadeAlpha < 0.999f ? RenderTypes.translucentMovingBlock() : RenderTypes.cutoutMovingBlock();
         BedrockRenderPipeline.render(
-                poseStack, collector, ref,
-                sa.anim(), sa.time(),
-                state.facing, MODEL_FACING,
-                b.offset().x, b.offset().y, b.offset().z, b.scale(),
+                poseStack,
+                collector,
+                ref,
+                sa.anim(),
+                sa.time(),
+                state.facing,
+                MODEL_FACING,
+                b.offset().x, b.offset().y, b.offset().z,
+                b.scale(),
                 state.lightCoords,
                 rt,
                 state.fadeAlpha);

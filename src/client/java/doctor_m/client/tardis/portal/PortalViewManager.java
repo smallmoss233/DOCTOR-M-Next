@@ -17,6 +17,7 @@ import doctor_m.tardis.stp.StpConfig;
 import doctor_m.tardis.appearance.TardisAppearance;
 import doctor_m.tardis.appearance.TardisAppearanceRegistry;
 import doctor_m.tardis.appearance.TardisAsset;
+import mosslib.core.render.BedrockRenderPipeline;
 import net.fabricmc.fabric.api.resource.ResourceManagerHelper;
 import net.fabricmc.fabric.api.resource.SimpleSynchronousResourceReloadListener;
 import net.minecraft.client.Minecraft;
@@ -55,6 +56,8 @@ import java.util.*;
  * <li><b>多门</b>：每扇门按自己的对侧维度从预加载池取数（{@code portalLevelFor(dim)}），查不到本轮不渲染，<b>绝不回退</b>。</li>
  * <li><b>渲染表</b>：可见门<b>全部上屏</b>；{@link #MAX_ACTIVE_PER_FRAME} 只是 FBO 刷新槽位数（最近门钉扎一槽，
  * 其余按饥饿度分配）。没轮到刷新的门沿用上帧 FBO，quadVp 与 FBO 内容自洽。回收信号只有时间。</li>
+ * <li><b>关门宽限</b>：门关上后门户保留到关门动画播完才撤（时长按外观 closeAnimation 探测，见
+ * {@link #closeLingerMs}），mask 与 quad 同步保留——门板合拢是渐变过程，动画播完前洞里必须还是对侧画面。</li>
  * <li><b>闸门</b>：干旱期/交接宽限期最近门照样渲（半分辨率降级，必须 LINEAR 采样），其余门走冻结显示。</li>
  * <li><b>一致性</b>：mask（{@link #getActiveHoles}）与 quad 必须严格同源于 {@code activeThisFrame}——
  * 两边各自剔除会出现「洞打了但没画 quad」的黑洞门。</li>
@@ -112,6 +115,8 @@ public final class PortalViewManager {
         Identifier counterpartDim;
         /** 最近一次实际上屏时刻——空闲 FBO 销毁 + 闲置回收依据。 */
         long lastActiveMs;
+        /** 关门动画起点（ms）；0 = 未在关门。关门期间门户保留到动画播完才撤。 */
+        long closeStartMs;
     }
 
     /** FBO 空闲销毁阈值：连续这么久未上屏就释放显存。 */
@@ -119,6 +124,10 @@ public final class PortalViewManager {
     /** 每帧实际刷新几个门的 FBO。帧率吃紧第一步降这个数。 */
     private static final int MAX_ACTIVE_PER_FRAME = 4;
     private static final long RENDER_CACHE_IDLE_MS = 60_000L;
+    /** 关门动画时长探测失败时的兜底（ms）：与外观 closeAnimation 时长对齐。 */
+    private static final long DEFAULT_CLOSE_LINGER_MS = 500L;
+    /** 关门动画时长缓存（key = animation|closeAnimation，值 = 秒）。仅渲染线程访问。 */
+    private static final Map<String, Float> CLOSE_ANIM_LEN_SEC = new HashMap<>();
 
     private final LinkedHashMap<DoorKey, CacheEntry> cache = new LinkedHashMap<>(16, 0.75f, true);
     /** 上屏洞集合指纹——冻结门进出集合不经过门洞刷新，mask 靠它感知变化。 */
@@ -129,7 +138,7 @@ public final class PortalViewManager {
 
     // ---- bob 补偿的投影快照（唯一数据源）----
     /** vanilla 实际上传的 CPU 侧投影矩阵快照（bobHurt + bobView 已合成）。
-     *  布局 = {M[0][0], M[1][1], M[0][3], M[1][3], M[3][3]}，按数学意义取值。 */
+     * 布局 = {M[0][0], M[1][1], M[0][3], M[1][3], M[3][3]}，按数学意义取值。 */
     private static final float[] MAIN_PROJ_SNAP = new float[5];
     private static boolean projectionCaptured;
     /** 上一帧快照，与 MAIN_PROJ_SNAP 构成一帧预测窗口。 */
@@ -139,7 +148,6 @@ public final class PortalViewManager {
     private static long projSnapStamp = -1L, projSnapPrevStamp = -1L;
     /** 帧序号：renderOffscreenPass 每帧自增；采集按此戳判定样本是否相邻帧。 */
     private static long frameStamp;
-
     /** warn 去重键集合（每条 warn 只报第一次；键含维度名，换世界时清空）。仅渲染线程访问。 */
     private static final Set<String> WARNED = new HashSet<>();
 
@@ -304,8 +312,19 @@ public final class PortalViewManager {
                     return dispose(ce);
                 }
                 BlockEntity be = mc.level.getBlockEntity(key.pos());
-                boolean gone = !(be instanceof TardisDoorBlockEntity door) || door.isRemoved() || !door.isOpen();
-                if (gone) return dispose(ce);
+                if (!(be instanceof TardisDoorBlockEntity door) || door.isRemoved()) {
+                    return dispose(ce);
+                }
+                if (door.isOpen()) {
+                    ce.closeStartMs = 0L; // 门开着：清掉关门计时
+                } else {
+                    // ★ 关门动画期间保留门户：门体合拢是渐变过程，动画播完前洞里必须还是对侧画面
+                    if (ce.closeStartMs == 0L) ce.closeStartMs = sweepNow;
+                    if (sweepNow - ce.closeStartMs >= closeLingerMs(ce)) {
+                        return dispose(ce); // 动画播完、门体已完全遮住门洞 → 这才撤
+                    }
+                    ce.fadeAlpha = Mth.clamp(door.getFadeAlpha(), 0.0f, 1.0f);
+                }
                 if (ce.sourceLevel != null && !StpClientState.isPoolLevel(ce.sourceLevel)) {
                     return dispose(ce);
                 }
@@ -339,8 +358,10 @@ public final class PortalViewManager {
                     entry.lastActiveMs = System.currentTimeMillis();
                     cache.put(key, entry);
                 }
-                boolean inputChanged = entry.sourceLevel != prepared || !counterpart.equals(entry.anchor)
-                        || entry.facing != facing || entry.remoteFacing != remoteFacing
+                boolean inputChanged = entry.sourceLevel != prepared
+                        || !counterpart.equals(entry.anchor)
+                        || entry.facing != facing
+                        || entry.remoteFacing != remoteFacing
                         || entry.exterior != exterior
                         || !Objects.equals(entry.appearanceId, appearanceId)
                         || !counterpartDim.equals(entry.counterpartDim);
@@ -361,6 +382,13 @@ public final class PortalViewManager {
                 entry.fadeAlpha = Mth.clamp(door.getFadeAlpha(), 0.0f, 1.0f);
                 candidates.add(entry);
             }
+            // ★ 关门动画中的门继续上屏：quad 与 mask 同源于 activeThisFrame，不能只留一边。
+            // trackActiveDoor 只在开门时被 BE 渲染器调，关门帧它不在 activeDoors 里，从 cache 直接补进候选。
+            for (CacheEntry ce : cache.values()) {
+                if (ce.closeStartMs > 0L && ce.hole != null && ce.remoteHole != null) {
+                    candidates.add(ce);
+                }
+            }
             StpClientState.setPriorityAnchors(priorityByDim);
             activeDoors.clear();
             // 补偿必须先于任何离屏 ctx.render 确定
@@ -369,7 +397,9 @@ public final class PortalViewManager {
             int winW = Math.max(1, mc.getWindow().getWidth());
             int winH = Math.max(1, mc.getWindow().getHeight());
             Matrix4f screenProj = new Matrix4f().perspective(
-                    (float) Math.toRadians(mc.options.fov().get().floatValue()), (float) winW / winH, 0.05f, 1000f);
+                    (float) Math.toRadians(mc.options.fov().get().floatValue()),
+                    (float) winW / winH,
+                    0.05f, 1000f);
             Matrix4f screenView = new Matrix4f(camera.viewRotationMatrix);
             screenView.translate(-(float) eyeEff.x, -(float) eyeEff.y, -(float) eyeEff.z);
             Map<CacheEntry, List<Vec3>> polys = new IdentityHashMap<>();
@@ -572,6 +602,34 @@ public final class PortalViewManager {
         return a instanceof TardisAsset.Bedrock b ? b : null;
     }
 
+    /**
+     * 关门动画时长（ms）：按外观探测一次并缓存。
+     * 非循环动画超时长采样时 sample().time() 会钳制在动画末尾——借 1e4s 采样读出长度；
+     * 读不出来（未钳制/异常/循环动画）退回 {@link #DEFAULT_CLOSE_LINGER_MS}。
+     */
+    private static long closeLingerMs(CacheEntry ce) {
+        TardisAppearance app = TardisAppearanceRegistry.get(ce.appearanceId);
+        TardisAsset.Bedrock b = bedrockOf(app, ce.exterior);
+        if (b == null) return DEFAULT_CLOSE_LINGER_MS;
+        String cacheKey = b.animation() + "|" + b.closeAnimation();
+        Float cached = CLOSE_ANIM_LEN_SEC.get(cacheKey);
+        if (cached != null) return (long) (cached * 1000.0f);
+        float lenSec = -1.0f;
+        try {
+            BedrockRenderPipeline.SampledAnim sa =
+                    BedrockRenderPipeline.sample(b.animation(), b.closeAnimation(), 1.0e4f);
+            if (sa != null) {
+                float probe = sa.time();
+                if (probe > 0.05f && probe < 5.0f) lenSec = probe;
+            }
+        } catch (Throwable ignored) {
+            // 探测失败走默认
+        }
+        if (lenSec < 0.0f) lenSec = DEFAULT_CLOSE_LINGER_MS / 1000.0f;
+        CLOSE_ANIM_LEN_SEC.put(cacheKey, lenSec);
+        return (long) (lenSec * 1000.0f);
+    }
+
     private boolean dispose(CacheEntry entry) {
         closeQuietly(entry.quadBuffer);
         entry.quadBuffer = null;
@@ -597,6 +655,7 @@ public final class PortalViewManager {
 
     public void requestInvalidate() {
         invalidateRequested = true;
+        CLOSE_ANIM_LEN_SEC.clear(); // 资源包可能换了关门动画
     }
 
     private boolean doRenderToTarget(CacheEntry entry, CameraRenderState camera, List<Vec3> localPoly, Vec3 eyeEff) {
@@ -906,7 +965,8 @@ public final class PortalViewManager {
     /** 把对侧门洞四角经 sampleVp 变换到 UV，写入 8-float scratch（[i*2]=u, [i*2+1]=v）。 */
     private static void computeQuadUvs(CacheEntry entry, Matrix4f sampleVp, float[] uv) {
         Vec3[] remoteCorners = {
-                entry.remoteHole.tr(), entry.remoteHole.tl(), entry.remoteHole.bl(), entry.remoteHole.br()
+                entry.remoteHole.tr(), entry.remoteHole.tl(),
+                entry.remoteHole.bl(), entry.remoteHole.br()
         };
         for (int i = 0; i < 4; i++) {
             Vec3 c = remoteCorners[i];

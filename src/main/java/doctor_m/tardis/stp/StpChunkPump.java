@@ -7,6 +7,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
+
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -66,14 +67,19 @@ public final class StpChunkPump {
         return true;
     }
 
+    /** 取流队列，不存在则建流并登记活跃维度（所有入队路径的唯一建流点）。 */
+    private static Deque<ChunkPos> queueFor(StreamKey key) {
+        return QUEUES.computeIfAbsent(key, k -> {
+            ACTIVE_DIMS.add(key.dim());
+            return new ArrayDeque<>();
+        });
+    }
+
     /** 排一个半径内的区块（从内圈到外圈，MARKED 去重）。排队半径自动入档（取 max）。 */
     public static void enqueueRadius(ServerPlayer player, ServerLevel level, int centerX, int centerZ, int radius) {
         StreamKey key = new StreamKey(player.getUUID(), level.dimension());
         TIER.merge(key, radius, Math::max);
-        Deque<ChunkPos> queue = QUEUES.computeIfAbsent(key, k -> {
-            ACTIVE_DIMS.add(key.dim());
-            return new ArrayDeque<>();
-        });
+        Deque<ChunkPos> queue = queueFor(key);
         int cx = centerX >> 4;
         int cz = centerZ >> 4;
         for (int r = 0; r <= radius; r++) {
@@ -134,6 +140,7 @@ public final class StpChunkPump {
         }
 
         int globalBudget = StpConfig.GLOBAL_SEND_BUDGET_PER_TICK;
+
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
             UUID id = player.getUUID();
             List<Map.Entry<StreamKey, Deque<ChunkPos>>> mine = byPlayer.get(id);
@@ -156,23 +163,27 @@ public final class StpChunkPump {
 
             int rotation = PLAYER_ROTATION.merge(id, 1, Integer::sum);
             int playerBudget = StpConfig.PLAYER_SEND_BUDGET_PER_TICK;
+
             List<StreamKey> drained = null;
             int streamCount = mine.size();
             for (int i = 0; i < streamCount; i++) {
                 Map.Entry<StreamKey, Deque<ChunkPos>> e = mine.get(Math.floorMod(rotation + i, streamCount));
                 Deque<ChunkPos> queue = e.getValue();
+
                 if (queue.isEmpty()) {
                     if (drained == null) drained = new ArrayList<>(2);
                     drained.add(e.getKey());
                     continue;
                 }
                 if (playerBudget <= 0 || globalBudget <= 0) continue;
+
                 ServerLevel level = server.getLevel(e.getKey().dim());
                 if (level == null) continue;
+
                 int budget = Math.min(StpConfig.CHUNK_SEND_PER_TICK, playerBudget);
                 int sent = 0;
-                int tries = queue.size();
-                // 未加载块转队尾，至多绕一整圈防死循环
+                int tries = queue.size(); // 未加载块转队尾，至多绕一整圈防死循环
+
                 while (sent < budget && globalBudget > 0 && tries-- > 0 && !queue.isEmpty()) {
                     ChunkPos pos = queue.peekFirst();
                     if (level.getChunkSource().getChunkNow(pos.x(), pos.z()) == null) {
@@ -180,6 +191,7 @@ public final class StpChunkPump {
                         continue;
                     }
                     queue.pollFirst();
+
                     byte[] payload = StpManager.encodeChunk(server, level, pos);
                     if (payload != null) {
                         ServerPlayNetworking.send(player, new StpPackets.StpChunkS2C(
@@ -188,12 +200,14 @@ public final class StpChunkPump {
                     sent++;
                     globalBudget--;
                 }
+
                 playerBudget -= sent;
                 if (queue.isEmpty()) {
                     if (drained == null) drained = new ArrayList<>(2);
                     drained.add(e.getKey());
                 }
             }
+
             if (drained != null) {
                 for (StreamKey key : drained) {
                     QUEUES.remove(key);
@@ -203,6 +217,7 @@ public final class StpChunkPump {
                 }
                 rebuildActiveDims();
             }
+
             if (globalBudget <= 0) break;
         }
     }
@@ -215,7 +230,10 @@ public final class StpChunkPump {
         TIER.remove(key);
         boolean stillActive = false;
         for (StreamKey k : QUEUES.keySet()) {
-            if (k.dim().equals(key.dim())) { stillActive = true; break; }
+            if (k.dim().equals(key.dim())) {
+                stillActive = true;
+                break;
+            }
         }
         if (!stillActive) ACTIVE_DIMS.remove(key.dim());
     }
@@ -238,16 +256,12 @@ public final class StpChunkPump {
         long since = LAST_SWEEP.getOrDefault(key, 0L);
         int cx = centerX >> 4;
         int cz = centerZ >> 4;
-        Deque<ChunkPos> queue = QUEUES.computeIfAbsent(key, k -> {
-            ACTIVE_DIMS.add(key.dim());
-            return new ArrayDeque<>();
-        });
+        Deque<ChunkPos> queue = queueFor(key);
         for (int dx = -radius; dx <= radius; dx++) {
             for (int dz = -radius; dz <= radius; dz++) {
                 int x = cx + dx;
                 int z = cz + dz;
-                if (level.getChunkSource().getChunkNow(x, z) instanceof StpDirtyTracked t
-                        && t.stp$lastModifiedMs() > since) {
+                if (level.getChunkSource().getChunkNow(x, z) instanceof StpDirtyTracked t && t.stp$lastModifiedMs() > since) {
                     StpManager.invalidateChunkCache(level.dimension(), x, z);
                     ChunkPos pos = new ChunkPos(x, z);
                     if (mark(key, pos)) queue.addLast(pos);
@@ -255,6 +269,21 @@ public final class StpChunkPump {
             }
         }
         LAST_SWEEP.put(key, System.currentTimeMillis());
+    }
+
+    /**
+     * 定向插队：单个区块立刻进流队首，绕过 6s 周期重灌。
+     * 供门开关等即视变化使用（{@link StpShadowSync#pushDoorChunkNow}）。
+     *
+     * <p>先作废编码缓存（否则会把变化前的旧 payload 发出去）；不查 MARKED
+     * 直接入队——已标记的块可能"已发送但流未排空"，客户端手里是旧数据，
+     * 必须重发。重复发送由客户端 CRC 去重兜底。只在主线程调用。
+     */
+    public static void enqueueUrgent(ServerPlayer player, ServerLevel level, ChunkPos pos) {
+        StreamKey key = new StreamKey(player.getUUID(), level.dimension());
+        StpManager.invalidateChunkCache(level.dimension(), pos.x(), pos.z());
+        queueFor(key).addFirst(pos);
+        mark(key, pos);
     }
 
     /** 全量重灌之后调用：流内一切区块皆新鲜，增量清扫从现在起算。 */

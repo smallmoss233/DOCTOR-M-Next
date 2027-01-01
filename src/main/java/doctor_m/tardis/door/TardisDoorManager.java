@@ -7,6 +7,7 @@ import doctor_m.register.DMBlocks;
 import doctor_m.tardis.TardisManager;
 import doctor_m.tardis.data.TardisData;
 import doctor_m.tardis.dimension.TardisDimensions;
+import doctor_m.tardis.stp.StpShadowSync;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.MinecraftServer;
@@ -23,12 +24,32 @@ public final class TardisDoorManager {
     private TardisDoorManager() {}
 
     public static void setDoorOpen(MinecraftServer server, TardisData data, boolean open) {
-        if (open && data.isInteriorChanging()) return;
+        if (open && data.isInteriorChanging()) return; // 守卫：内饰切换中禁止开门
         ServerLevel ext = server.getLevel(data.exteriorDim());
-        if (ext != null) setDoorState(ext, data.exteriorPos(), open);
+        if (ext != null) setDoorState(ext, data.exteriorPos(), open); // ① 外门
         ServerLevel in = TardisManager.getOrCreateInteriorLevel(server, data);
-        if (in != null) setDoorState(in, data.interiorPos(), open);
-        syncDoorAppearance(server, data);
+        if (in != null) setDoorState(in, data.interiorPos(), open); // ② 内门
+        syncDoorAppearance(server, data); // ③ 同步 BE
+        pushDoorChunksNow(server, data); // ④ 对侧维度即时重推
+    }
+
+    /**
+     * 开关门后立刻把两扇门所在区块重推给正在跟踪对侧维度的玩家。
+     *
+     * <p>vanilla 的 setBlock 同步只写入玩家所在维度的客户端；对侧门在客户端
+     * 只存在于 STP prepared level，只能靠区块流更新——而脏块重灌 6s 一轮，
+     * 等周期会让对侧门最长延迟 6s 才开合，这里插队即时送达。
+     *
+     * <p>必须在 {@link #syncDoorAppearance} 之后调用：BE 的 open / counterpart
+     * 字段要随区块编码一起发出。无人跟踪该维度时为空操作；重复推送由客户端
+     * CRC 去重兜底。
+     */
+    private static void pushDoorChunksNow(MinecraftServer server, TardisData data) {
+        StpShadowSync.pushDoorChunkNow(server, data.exteriorDim(), data.exteriorPos());
+        ServerLevel in = TardisManager.getInteriorLevel(server, data);
+        if (in != null) {
+            StpShadowSync.pushDoorChunkNow(server, in.dimension(), data.interiorPos());
+        }
     }
 
     private static void setDoorState(ServerLevel level, BlockPos pos, boolean open) {
@@ -72,7 +93,6 @@ public final class TardisDoorManager {
         syncDoorAppearance(server, data);
         boolean open = readExteriorOpenOrDefault(server, data, true);
         setDoorOpen(server, data, open);
-        LOGGER.info("[DM3] TARDIS {} 真门缺失，已将新放置的内门 {} 晋升为真门", data.id(), placedPos.toShortString());
     }
 
     private static boolean readExteriorOpenOrDefault(MinecraftServer server, TardisData data, boolean fallback) {
@@ -130,7 +150,7 @@ public final class TardisDoorManager {
     }
 
     /**
-     * ★ 拆除外门（含上下两半）。供 {@code TardisManager.delete} 在注销前调用。
+     * 拆除外门（含上下两半）。供 {@code TardisManager.delete} 在注销前调用。
      *
      * <p>外门是 delete 后唯一幸存的 UUID 持有者（内门/备用门随内饰维度一起
      * 蒸发）：门 BE 的 counterpart 字段正是 STP 影子同步周期重推 prepare 的
@@ -143,8 +163,7 @@ public final class TardisDoorManager {
         BlockPos pos = data.exteriorPos();
         BlockState s = ext.getBlockState(pos);
         if (!(s.getBlock() instanceof AbstractTardisDoorBlock)) return;
-        BlockPos lower = s.getValue(AbstractTardisDoorBlock.HALF) == DoubleBlockHalf.LOWER
-                ? pos : pos.below();
+        BlockPos lower = s.getValue(AbstractTardisDoorBlock.HALF) == DoubleBlockHalf.LOWER ? pos : pos.below();
         ext.setBlock(lower, Blocks.AIR.defaultBlockState(), 3);
         ext.setBlock(lower.above(), Blocks.AIR.defaultBlockState(), 3);
     }

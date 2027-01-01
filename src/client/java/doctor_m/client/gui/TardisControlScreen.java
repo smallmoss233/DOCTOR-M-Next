@@ -3,8 +3,7 @@ package doctor_m.client.gui;
 import doctor_m.client.gui.pip.GuiBedrockModelRenderState;
 import doctor_m.client.network.DMClientNetwork;
 import doctor_m.client.tardis.appearance.TardisAppearanceAssets;
-import doctor_m.network.SetTardisAppearancePayload;
-import doctor_m.network.SetTardisInteriorPayload;
+import doctor_m.network.DMPayloads;
 import doctor_m.tardis.appearance.TardisAppearance;
 import doctor_m.tardis.appearance.TardisAppearanceRegistry;
 import doctor_m.tardis.appearance.TardisAsset;
@@ -319,7 +318,7 @@ public class TardisControlScreen extends Gui.PagedScreen {
 
     private void applyInterior() {
         if (previewingInterior == null) return;
-        ClientPlayNetworking.send(new SetTardisInteriorPayload(tardisId, previewingInterior));
+        ClientPlayNetworking.send(new DMPayloads.SetTardisInterior(tardisId, previewingInterior));
         backOrClose();
     }
 
@@ -362,7 +361,7 @@ public class TardisControlScreen extends Gui.PagedScreen {
         if (!problems.isEmpty()) {
             LOGGER.warn("[TARDIS] appearance {} applied with asset problems: {}", previewingAppearance, String.join("; ", problems));
         }
-        ClientPlayNetworking.send(new SetTardisAppearancePayload(tardisId, previewingAppearance));
+        ClientPlayNetworking.send(new DMPayloads.SetTardisAppearance(tardisId, previewingAppearance));
         backOrClose();
     }
 

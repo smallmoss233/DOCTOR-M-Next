@@ -1,5 +1,5 @@
 {
-  "category": "time_capsule",
+  "category": "time_capsule:leader",
   "display_name": "TT Capsule New",
   "exterior": {
     "type": "bedrock",

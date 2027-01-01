@@ -1,10 +1,10 @@
 package doctor_m.client.tardis.console;
 
 import doctor_m.block.entity.TardisConsoleBlockEntity;
-import doctor_m.network.SyncConsoleControlsPayload;
-import doctor_m.tardis.console.control.Click.ConsoleControlLayout;
+import doctor_m.network.DMPayloads;
 import doctor_m.tardis.console.TardisConsoleAppearance;
 import doctor_m.tardis.console.TardisConsoleRegistry;
+import doctor_m.tardis.console.control.Click.ConsoleControlLayout;
 import mosslib.core.bedrock.BedrockCache;
 import mosslib.core.bedrock.BedrockGeometryModel;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
@@ -15,11 +15,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 控制台控件的客户端发送逻辑。
- *
- * <p>BE 是双端类，不能直接引用客户端类。客户端在初始化时把本类的
- * {@link #send} 方法注册进 {@link TardisConsoleBlockEntity#setClientSender}，
- * 之后 BE 的 {@code clientTick} 就会调回来。
+ * 控制台控件的客户端发送逻辑。BE 是双端类，不能直接引用客户端类——
+ * 客户端初始化时把 {@link #send} 注册进 {@link TardisConsoleBlockEntity#setClientSender}。
  */
 public final class ConsoleControlClient {
 
@@ -32,36 +29,29 @@ public final class ConsoleControlClient {
         TardisConsoleBlockEntity.setClientSender(ConsoleControlClient::send);
     }
 
-    /** BE 客户端 tick 调回来 —— 算 AABB 并发包。 */
+    /** BE 客户端 tick 调回来：算 AABB 并发包。 */
     private static void send(TardisConsoleBlockEntity be) {
         TardisConsoleAppearance app = TardisConsoleRegistry.get(be.getAppearanceId());
         if (app == null) {
             LOGGER.debug("[console] no appearance for {}", be.getAppearanceId());
             return;
         }
-
         BedrockGeometryModel geo = BedrockCache.geometry(app.geometry());
         if (geo == null) {
             LOGGER.debug("[console] no geometry for {}", app.geometry());
             return;
         }
-
         List<ConsoleControlLayout.ControlBounds> bounds =
                 ConsoleControlLayout.compute(geo, app, be.getBlockPos(), be.currentFacingPublic());
-
         LOGGER.debug("[console] sending {} controls for {}", bounds.size(), be.getBlockPos());
 
-        List<SyncConsoleControlsPayload.Entry> entries = new ArrayList<>(bounds.size());
+        List<DMPayloads.SyncConsoleControls.Entry> entries = new ArrayList<>(bounds.size());
         for (ConsoleControlLayout.ControlBounds b : bounds) {
-            entries.add(new SyncConsoleControlsPayload.Entry(
-                    b.boneName(), b.worldBox(),
-                    b.config().type().id(),
-                    b.config().tiers(),
-                    b.config().duration(),
-                    b.config().tierMode().name(),
-                    b.config().animationId()));
+            entries.add(new DMPayloads.SyncConsoleControls.Entry(
+                    b.boneName(), b.worldBox(), b.config().type().id(),
+                    b.config().tiers(), b.config().duration(),
+                    b.config().tierMode().name(), b.config().animationId()));
         }
-
-        ClientPlayNetworking.send(new SyncConsoleControlsPayload(be.getBlockPos(), entries));
+        ClientPlayNetworking.send(new DMPayloads.SyncConsoleControls(be.getBlockPos(), entries));
     }
 }

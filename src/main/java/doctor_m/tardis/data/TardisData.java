@@ -21,7 +21,7 @@ public final class TardisData {
 
     /** 默认外观 ID。 */
     public static final Identifier DEFAULT_APPEARANCE =
-            Identifier.fromNamespaceAndPath(MOD_ID, "tt_capsule");
+            Identifier.fromNamespaceAndPath(MOD_ID, "tt_capsule_new");
     /** 默认内饰 ID。 */
     public static final Identifier DEFAULT_INTERIOR =
             Identifier.fromNamespaceAndPath(MOD_ID, "classic_interior");

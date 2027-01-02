@@ -21,8 +21,6 @@ import doctor_m.tardis.entities.RwfTardisEntity;
 import doctor_m.tardis.stp.StpConfig;
 import doctor_m.tardis.stp.StpPackets;
 import mosslib.api.ClientHandlers;
-import mosslib.core.bedrock.BedrockCache;
-import mosslib.core.bedrock.command.BedrockDebugCommand;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
@@ -31,20 +29,14 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.Options;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderers;
 import net.minecraft.client.renderer.entity.EntityRenderers;
-import net.minecraft.resources.Identifier;
-
-import static doctor_m.DOCTOR_M.MOD_ID;
 
 public class DOCTOR_MClient implements ClientModInitializer {
 	@Override
 	public void onInitializeClient() {
 
-        BedrockCache.register(Identifier.fromNamespaceAndPath(MOD_ID, "bedrock"));
-
         TardisAppearancePlugin.register();
         TardisConsoleLoader.register();
         PortalViewManager.register();
-        BedrockDebugCommand.register();
         DMClientNetwork.register();
         ConsoleControlClient.register();
         DMClientKeys.register();

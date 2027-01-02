@@ -2,9 +2,10 @@ package doctor_m.client.tardis.console;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-import doctor_m.tardis.console.control.Click.ConsoleBoneMatcher;
+import doctor_m.client.tardis.render.TardisConsoleRenderer;          // ★ 客户端类，Loader 本身纯客户端，安全
 import doctor_m.tardis.console.TardisConsoleAppearance;
 import doctor_m.tardis.console.TardisConsoleRegistry;
+import doctor_m.tardis.console.control.Click.ConsoleBoneMatcher;
 import doctor_m.tardis.console.control.ControlConfig;
 import doctor_m.tardis.console.control.ControlType;
 import doctor_m.tardis.console.control.ControlTypes;
@@ -21,8 +22,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.Reader;
+import java.util.ArrayList;                                         // ★
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;                                              // ★
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -35,6 +38,9 @@ import java.util.concurrent.CompletableFuture;
  * {@link BedrockCache}。渲染器每帧向缓存查询，命中是纯内存读；首次 miss
  * 会在渲染线程同步做磁盘 IO（见 {@link BedrockCache} 类头的线程契约）。
  * 在这里提前加载，控制台首次进入视距时即可全命中。
+ *
+ * <p>预热完成后会跑一遍 clip 名自检（idle / takeoff）：clip 拼错时渲染器
+ * 只会静默回落，靠这里在日志里暴露。
  */
 public final class TardisConsoleLoader {
 
@@ -55,30 +61,24 @@ public final class TardisConsoleLoader {
                     @Override
                     public void onResourceManagerReload(ResourceManager rm) {
                         Map<Identifier, TardisConsoleAppearance> loaded = new HashMap<>();
-
                         Map<Identifier, Resource> files = rm.listResources(
                                 DIR, id -> id.getPath().endsWith(".json"));
-
                         for (var entry : files.entrySet()) {
                             Identifier fileId = entry.getKey();
-                            // fileId 形如 doctor_m:tardis/console/classic.json
                             String path = fileId.getPath();
-                            String name = path.substring(DIR.length() + 1,
-                                    path.length() - ".json".length());
-                            Identifier appearanceId =
-                                    Identifier.fromNamespaceAndPath(fileId.getNamespace(), name);
-
+                            String name = path.substring(DIR.length() + 1, path.length() - ".json".length());
+                            Identifier appearanceId = Identifier.fromNamespaceAndPath(fileId.getNamespace(), name);
                             try (Reader r = entry.getValue().openAsReader()) {
                                 JsonObject json = JsonParser.parseReader(r).getAsJsonObject();
-                                TardisConsoleAppearance app =
-                                        parse(appearanceId, json, rm);
+                                TardisConsoleAppearance app = parse(appearanceId, json, rm);
                                 if (app != null) loaded.put(appearanceId, app);
                             } catch (Exception ex) {
                                 LOGGER.warn("failed to load console appearance {}", fileId, ex);
                             }
                         }
-
                         TardisConsoleRegistry.setAll(Map.copyOf(loaded));
+                        // ★ 重载后动画时长可能已变 → 渲染器的循环周期探测缓存全部作废
+                        TardisConsoleRenderer.invalidateAnimCaches();
                         warmUpBedrock(loaded);
                     }
                 });
@@ -93,10 +93,11 @@ public final class TardisConsoleLoader {
      *
      * <p>后台线程：{@link BedrockCache#preload} 内部逐条加载，已缓存的跳过。
      * 多次重载触发的并发预热彼此独立且幂等，无需串行化。
+     *
+     * <p>★ preload 完成后接 clip 名自检——此时缓存已热，全是内存读。
      */
     private static void warmUpBedrock(Map<Identifier, TardisConsoleAppearance> appearances) {
         if (appearances.isEmpty()) return;
-
         Set<Identifier> geos = new HashSet<>();
         Set<Identifier> anims = new HashSet<>();
         for (TardisConsoleAppearance a : appearances.values()) {
@@ -104,32 +105,48 @@ public final class TardisConsoleLoader {
             if (a.animation() != null) anims.add(a.animation());
         }
         if (geos.isEmpty() && anims.isEmpty()) return;
-
-        CompletableFuture.runAsync(() -> BedrockCache.preload(geos, anims))
+        CompletableFuture
+                .runAsync(() -> BedrockCache.preload(geos, anims))
+                .thenRun(() -> verifyClipNames(appearances))        // ★
                 .exceptionally(t -> {
                     LOGGER.warn("bedrock preload failed", t);
                     return null;
                 });
     }
 
+    /** ★ 自检：验证每个外观的 idle / takeoff clip 真实存在于动画文件，问题打日志。 */
+    private static void verifyClipNames(Map<Identifier, TardisConsoleAppearance> appearances) {
+        for (TardisConsoleAppearance a : appearances.values()) {
+            List<String> clips = new ArrayList<>();
+            if (a.idleAnimation() != null) clips.add(a.idleAnimation());
+            if (a.takeoffAnimation() != null) clips.add(a.takeoffAnimation());
+            if (clips.isEmpty()) continue;
+            try {
+                List<String> problems = BedrockCache.warmUp(
+                        a.geometry(), a.animation(), clips.toArray(new String[0]));
+                if (problems != null && !problems.isEmpty()) {
+                    LOGGER.warn("console appearance {} clip problems: {}", a.id(), problems);
+                }
+            } catch (RuntimeException e) {
+                LOGGER.warn("console appearance {} verify failed", a.id(), e);
+            }
+        }
+    }
+
     // =========================================================
-    //                      解析入口
+    // 解析入口
     // =========================================================
 
-    private static TardisConsoleAppearance parse(Identifier id, JsonObject json,
-                                                 ResourceManager rm) {
+    private static TardisConsoleAppearance parse(Identifier id, JsonObject json, ResourceManager rm) {
         Identifier geometry = readId(json, "geometry");
         if (geometry == null) return null;
-
         Identifier animation = readId(json, "animation");
-        Identifier texture   = readId(json, "texture");
-
-        String displayName = json.has("display_name")
-                ? json.get("display_name").getAsString() : id.getPath();
-
-        String idle = json.has("idle") && !json.get("idle").isJsonNull()
-                ? json.get("idle").getAsString() : null;
-
+        Identifier texture = readId(json, "texture");
+        String displayName = json.has("display_name") ? json.get("display_name").getAsString() : id.getPath();
+        String idle = json.has("idle") && !json.get("idle").isJsonNull() ? json.get("idle").getAsString() : null;
+        // ★ 起飞循环动画（可选）：渲染器在飞行相位用它当主循环；没配则回落到 idle
+        String takeoff = json.has("takeoff") && !json.get("takeoff").isJsonNull()
+                ? json.get("takeoff").getAsString() : null;
         Direction modelFacing = Direction.NORTH;
         if (json.has("model_facing") && !json.get("model_facing").isJsonNull()) {
             try {
@@ -137,7 +154,6 @@ public final class TardisConsoleLoader {
                         json.get("model_facing").getAsString().toUpperCase());
             } catch (IllegalArgumentException ignored) {}
         }
-
         float ox = 0f, oy = 0f, oz = 0f, scale = 1f;
         if (json.has("offset") && json.get("offset").isJsonArray()) {
             var arr = json.getAsJsonArray("offset");
@@ -150,75 +166,38 @@ public final class TardisConsoleLoader {
         if (json.has("scale") && !json.get("scale").isJsonNull()) {
             scale = json.get("scale").getAsFloat();
         }
-
-        return new TardisConsoleAppearance(
-                id, displayName, geometry, animation, texture, idle,
-                modelFacing, ox, oy, oz, scale,
-                parseControls(json, rm));
+        return new TardisConsoleAppearance(                              // ★ 用新全参构造器，takeoff 插在 idle 后
+                id, displayName, geometry, animation, texture,
+                idle, takeoff,
+                modelFacing, ox, oy, oz, scale, parseControls(json, rm));
     }
 
     // =========================================================
-    //                      controls 解析
+    // controls 解析（原样，未动）
     // =========================================================
 
-    /**
-     * 解析外观 JSON 的 "controls" 字段。
-     *
-     * <pre>{@code
-     * "controls": {
-     *   "油门": { "type": "throttle", "tiers": 5, "animation": "animation.console.throttle" }
-     * }
-     * }</pre>
-     *
-     * <h2>duration 的取值优先级</h2>
-     * <ol>
-     *   <li>JSON 里显式写的 {@code duration}</li>
-     *   <li>否则从该外观的动画文件里读对应片段的 {@code animation_length}</li>
-     *   <li>否则用 {@link ControlType} 的默认时长</li>
-     * </ol>
-     * 优先级 2 让"改动画时长"和"改控制台手感"两件事解耦 —— 只要改
-     * {@code .animation.json} 的 {@code animation_length}，游戏自动跟着变。
-     */
-    private static Map<String, ControlConfig> parseControls(JsonObject json,
-                                                            ResourceManager rm) {
+    private static Map<String, ControlConfig> parseControls(JsonObject json, ResourceManager rm) {
         if (!json.has("controls") || !json.get("controls").isJsonObject()) {
             return Map.of();
         }
-
-        // 一次性读出动画文件里所有片段的长度，供下面逐个控件查
         Identifier animFileId = readId(json, "animation");
-        Map<String, Float> animLengths = animFileId == null
-                ? Map.of()
-                : readAnimationLengths(rm, animFileId);
-
+        Map<String, Float> animLengths = animFileId == null ? Map.of() : readAnimationLengths(rm, animFileId);
         JsonObject controls = json.getAsJsonObject("controls");
         Map<String, ControlConfig> out = new HashMap<>();
-
         for (var entry : controls.entrySet()) {
             String boneName = entry.getKey();
             if (!entry.getValue().isJsonObject()) continue;
             JsonObject cfg = entry.getValue().getAsJsonObject();
-
-            // type id：显式写；没写就从骨骼名推（ctrl_xxx）
             String typeId = readString(cfg, "type");
             if (typeId == null) {
                 typeId = ConsoleBoneMatcher.typeId(boneName);
             }
             if (typeId == null) continue;
-
             ControlType type = ControlTypes.byId(typeId);
-            if (type == null) continue;   // 未注册的类型，跳过
-
-            int tiers = cfg.has("tiers")
-                    ? cfg.get("tiers").getAsInt() : type.defaultTiers();
-
-            TierMode mode = cfg.has("tier_mode")
-                    ? TierMode.valueOf(cfg.get("tier_mode").getAsString().toUpperCase())
-                    : type.defaultTierMode();
-
+            if (type == null) continue;
+            int tiers = cfg.has("tiers") ? cfg.get("tiers").getAsInt() : type.defaultTiers();
+            TierMode mode = cfg.has("tier_mode") ? TierMode.valueOf(cfg.get("tier_mode").getAsString().toUpperCase()) : type.defaultTierMode();
             String animationId = readString(cfg, "animation");
-
-            // duration：手写 > 动画文件 > 类型默认
             float duration = type.defaultDuration();
             if (animationId != null) {
                 Float auto = animLengths.get(animationId);
@@ -227,38 +206,23 @@ public final class TardisConsoleLoader {
             if (cfg.has("duration")) {
                 duration = cfg.get("duration").getAsFloat();
             }
-
             out.put(boneName, new ControlConfig(type, tiers, duration, mode, animationId));
         }
         return Map.copyOf(out);
     }
 
-    /**
-     * 读取动画文件里所有片段的长度（秒）。
-     *
-     * <p>不走 {@code BedrockCache} —— 那是懒加载 + 缓存，与本 Loader
-     * 的重载顺序有微妙耦合（谁先跑不确定）。直接读资源管理器更稳。
-     *
-     * @return 片段名 → 长度；文件缺失或格式错误时返回空 map
-     */
-    private static Map<String, Float> readAnimationLengths(ResourceManager rm,
-                                                           Identifier animFileId) {
+    private static Map<String, Float> readAnimationLengths(ResourceManager rm, Identifier animFileId) {
         Identifier file = Identifier.fromNamespaceAndPath(
-                animFileId.getNamespace(),
-                animFileId.getPath() + ".json");
-
+                animFileId.getNamespace(), animFileId.getPath() + ".json");
         var res = rm.getResource(file);
         if (res.isEmpty()) return Map.of();
-
         try (Reader r = res.get().openAsReader()) {
             JsonObject root = JsonParser.parseReader(r).getAsJsonObject();
             JsonObject animations = root.getAsJsonObject("animations");
             if (animations == null) return Map.of();
-
             Map<String, Float> out = new HashMap<>();
             for (var entry : animations.entrySet()) {
-                JsonObject anim = entry.getValue().isJsonObject()
-                        ? entry.getValue().getAsJsonObject() : null;
+                JsonObject anim = entry.getValue().isJsonObject() ? entry.getValue().getAsJsonObject() : null;
                 if (anim == null) continue;
                 if (anim.has("animation_length")) {
                     out.put(entry.getKey(), anim.get("animation_length").getAsFloat());
@@ -271,7 +235,7 @@ public final class TardisConsoleLoader {
     }
 
     // =========================================================
-    //                      工具
+    // 工具（原样，未动）
     // =========================================================
 
     private static Identifier readId(JsonObject json, String key) {
@@ -279,7 +243,6 @@ public final class TardisConsoleLoader {
         return Identifier.tryParse(json.get(key).getAsString());
     }
 
-    /** 容错读字符串；不存在或类型不对时返回 null。 */
     private static String readString(JsonObject json, String key) {
         if (!json.has(key) || json.get(key).isJsonNull()) return null;
         try {

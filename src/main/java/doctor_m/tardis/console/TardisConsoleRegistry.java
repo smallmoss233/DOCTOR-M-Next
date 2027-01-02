@@ -24,6 +24,7 @@ public final class TardisConsoleRegistry {
         return ALL.get(id);
     }
 
+    /** 全量视图（预热 / 诊断遍历入口）。 */
     public static Map<Identifier, TardisConsoleAppearance> all() {
         return ALL;
     }

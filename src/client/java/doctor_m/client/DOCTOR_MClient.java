@@ -4,6 +4,7 @@ import com.mojang.blaze3d.platform.InputConstants;
 import doctor_m.client.gui.pip.GuiBedrockModelRenderer;
 import doctor_m.client.network.DMClientNetwork;
 import doctor_m.client.tardis.RwfLoopSound;
+import doctor_m.client.tardis.console.ConsoleWarmup;
 import doctor_m.client.tardis.render.FallingTardisExteriorRenderer;
 import doctor_m.client.tardis.stp.StpClientState;
 import doctor_m.client.tardis.appearance.TardisAppearancePlugin;
@@ -104,5 +105,7 @@ public class DOCTOR_MClient implements ClientModInitializer {
         ClientTickEvents.END_CLIENT_TICK.register(client -> ConsoleAnimationController.tick(client));
 
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> Minecraft.getInstance().execute(StpClientState::clear));
+
+        ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> ConsoleWarmup.warm());
     }
 }

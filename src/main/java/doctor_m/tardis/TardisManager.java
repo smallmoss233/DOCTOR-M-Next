@@ -1,5 +1,6 @@
 package doctor_m.tardis;
 
+import doctor_m.block.entity.TardisConsoleBlockEntity;
 import doctor_m.tardis.console.control.handler.ControlConstraints;
 import doctor_m.tardis.stp.StpServerState;
 import doctor_m.tardis.entities.ConsoleControlEntity;
@@ -22,6 +23,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.entity.EntityTypeTest;
 
 import java.util.Collection;
@@ -162,6 +164,27 @@ public final class TardisManager {
         TardisDimensions.MANAGER.delete(server, key);
     }
 
+    /**
+     * 把当前 TARDIS 的飞行状态同步到内饰维度里的控制台 BE，让它通过 NBT 更新包同步到客户端。
+     * 客户端渲染器 {@code TardisConsoleRenderer} 用 {@code be.isFlying()} 选择主循环 clip。
+     *
+     * <p>挂在 {@link #tickAll} 里每 tick 调用一次，内部早退，成本可忽略。
+     * 控制台 BE 不在 interiorPos 时需要调整这里的位置（或者改为遍历内饰维度的 BE）。
+     */
+    public static void syncConsoleFlightState(MinecraftServer server, TardisData data) {
+        ServerLevel interior = getInteriorLevel(server, data);
+        if (interior == null) return;
+        boolean flying = data.state().isFlightPhase();
+        // ★ 控制台 BE 的位置：如果不在 interiorPos，改这里
+        BlockPos pos = data.interiorPos();
+        BlockEntity be = interior.getBlockEntity(pos);
+        if (be instanceof TardisConsoleBlockEntity console && console.isFlying() != flying) {
+            console.setFlying(flying);
+            interior.sendBlockUpdated(pos, be.getBlockState(), be.getBlockState(), 2);
+        }
+    }
+
+
     // ================================================================
     // 路由转发 (保持旧 API 签名兼容)
     // ================================================================
@@ -228,6 +251,8 @@ public final class TardisManager {
             if (data.state().isFlightPhase() && data.state() != TardisState.RWF) {
                 TardisFlight.tick(server, data);
             }
+            // ★ 同步飞行状态到控制台 BE（客户端渲染器数据源）
+            syncConsoleFlightState(server, data);
         }
     }
 

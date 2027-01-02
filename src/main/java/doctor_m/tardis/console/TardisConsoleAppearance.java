@@ -36,12 +36,23 @@ public record TardisConsoleAppearance(
         Identifier animation,
         Identifier texture,
         String idleAnimation,
+        String takeoffAnimation,   // ← 新组件，可为 null（null = 无起飞动画，回落到 idle）
         Direction modelFacing,
-        float offsetX, float offsetY, float offsetZ,
-        float scale,
+        float offsetX, float offsetY, float offsetZ, float scale,
         Map<String, ControlConfig> controls
 ) {
     public TardisConsoleAppearance {
         if (controls == null) controls = Map.of();
+    }
+
+    /** 老签名兼容构造器：未配起飞动画 → takeoffAnimation = null */
+    public TardisConsoleAppearance(
+            Identifier id, String displayName, Identifier geometry, Identifier animation,
+            Identifier texture, String idleAnimation, Direction modelFacing,
+            float offsetX, float offsetY, float offsetZ, float scale,
+            Map<String, ControlConfig> controls
+    ) {
+        this(id, displayName, geometry, animation, texture, idleAnimation, null,
+                modelFacing, offsetX, offsetY, offsetZ, scale, controls);
     }
 }

@@ -124,7 +124,6 @@ public final class PortalDimRenderContext {
             ctx = null;
         }
         if (ctx != null) return ctx;
-        if (!CommitGate.allowHeavyWork()) return null;
         ctx = new PortalDimRenderContext(prepared);
         CONTEXTS.put(key, ctx);
         return ctx;
@@ -192,8 +191,6 @@ public final class PortalDimRenderContext {
     }
 
     /**
-     * 单帧渲染进门户 FBO。调用方必须先调 {@link CommitGate#beginFrame()}（每帧一次）。
-     *
      * @return false = 目标缓冲不可用或视锥无效，调用方保持冻结显示（quadVp 不更新，与上帧 FBO 自洽）。
      * frustum.valid=false 时投影矩阵是单位阵占位，喂给 vanilla Frustum 会让 offsetToFullyIncludeCameraCube
      * 迭代永不收敛（渲染线程活锁，无异常无日志）；矩阵有三个消费点（剔除锥 / cs.projectionMatrix / 投影 UBO），
@@ -436,7 +433,6 @@ public final class PortalDimRenderContext {
     private static boolean ensureTargetBuffers(RenderTarget target, int width, int height) {
         if (target == null || width <= 0 || height <= 0) return false;
         if (hasViews(target)) return true;
-        if (!CommitGate.allowHeavyWork()) return false;
         long now = System.currentTimeMillis();
         if (now - lastBadTargetWarnMs > 1000L) {
             lastBadTargetWarnMs = now;

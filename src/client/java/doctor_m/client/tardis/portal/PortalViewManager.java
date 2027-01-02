@@ -290,11 +290,6 @@ public final class PortalViewManager {
                 }
                 holeRevision++;
             }
-            CommitGate.beginFrame();
-            boolean heavyAllowed = CommitGate.allowHeavyWork() && !StpClientState.inHandoverGrace();
-            boolean forcedSparse = CommitGate.forcedOpen();
-            // 最近门在干旱期与交接宽限窗都照样渲，但降半分辨率——给 vanilla 让出的 CPU/GPU 时间才是重点
-            boolean degradeNearest = !heavyAllowed;
             var camera = mc.gameRenderer.gameRenderState().levelRenderState.cameraRenderState;
             long sweepNow = System.currentTimeMillis();
             for (CacheEntry e : cache.values()) {
@@ -437,16 +432,11 @@ public final class PortalViewManager {
             for (CacheEntry entry : candidates) {
                 List<Vec3> poly = polys.get(entry);
                 if (poly == null) continue;
-                if (toRender.contains(entry) && (heavyAllowed || entry == nearest) && (!forcedSparse || entry == nearest)) {
+                if (toRender.contains(entry) && (entry == nearest)) {
                     if (entry.framebuffer == null) {
                         entry.framebuffer = new PortalCamera.Framebuffer();
                     }
                     int[] fbo = visibleFootprintPx(entry, poly, screenView, screenProj);
-                    // 降级帧：半分辨率（UV 映射与 FBO 尺寸无关，自洽）
-                    if (degradeNearest && entry == nearest) {
-                        fbo[0] = Math.max(1, fbo[0] / 2);
-                        fbo[1] = Math.max(1, fbo[1] / 2);
-                    }
                     entry.framebuffer.resize(fbo[0], fbo[1]);
                     float ratioW = fbo[2] > 0 ? (float) entry.framebuffer.width() / fbo[2] : 1f;
                     float ratioH = fbo[3] > 0 ? (float) entry.framebuffer.height() / fbo[3] : 1f;

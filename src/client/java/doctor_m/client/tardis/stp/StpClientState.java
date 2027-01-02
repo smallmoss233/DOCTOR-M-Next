@@ -16,36 +16,28 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * STP 客户端门面 + 交接协议。
+ * STP 客户端门面 + 交接协议：只管两块——交接意图状态机（上膛 / 一次性消费 /
+ * 宽限窗 / 跳屏标志）与 prepare 包的会话路由。维度池存储与机制全在
+ * {@link StpDimensionPool}；对外静态入口不变（DOCTOR_MClient / PortalViewManager /
+ * 各 Mixin 零改动）。
  *
- * <p>职责只剩两块：<b>交接意图状态机</b>（上膛 / 一次性消费 / 宽限窗 / 跳屏标志）与
- * <b>prepare 包的会话路由</b>。维度池的存储与机制全部在 {@link StpDimensionPool}。
- * 对外保持原有静态入口不变：DOCTOR_MClient / PortalViewManager / 各 Mixin 零改动。
- *
- * <p><b>交接契约</b>：{@link #consumePreparedLevel} 只在「STP 穿门意图」上膛时交出
- * prepared level。意图由 prepare 的 enterNow 上膛，交接即消费（一次性）；指令 tp /
- * 其他 mod 传送 / 死亡重生碰到池条目 → 弃条目走 vanilla。时序：handleRespawn HEAD
- * 上膛跳屏标志（vanilla 前半段就开加载屏，晚一步就失败）→ new ClientLevel 过五关
- * （意图/条目/过期/就绪）→ startWaitingForNewLevel 吞屏 → RETURN 作废未消费标志
- * （防挂窗期误吞玩家主动 UI）。
- *
- * <p><b>交接宽限窗</b>：交接后 {@link #HANDOVER_GRACE_MS} 内本 mod 主线程重活让路
- * （区块写入泵 + 门户离屏刷新），让给 vanilla 首波 section 编译。与 CommitGate 同一条
- * 纪律：拦花钱的，不拦记账的。
+ * <p>关键时序：handleRespawn HEAD 上膛跳屏标志（vanilla 前半段就开加载屏，
+ * 晚一步就失败）→ new ClientLevel 过五关 → startWaitingForNewLevel 吞屏 →
+ * RETURN 作废未消费标志；交接门只认 STP 意图、不认「池里有没有条目」，
+ * 交接即一次性消费；每条 vanilla 回退路径都作废意图 + 撤销无缝标志。
  */
 public final class StpClientState {
 
     // ---- 固定常量：评审过的既定值，不是配置项 ----
     /** STP 交接意图有效期：防陈旧意图误放行无关 respawn。 */
     private static final long STP_INTENT_WINDOW_MS = 10_000L;
-    /** 交接宽限窗：交接后让 vanilla 首波 section 编译先跑，与 CommitGate 同一条纪律（拦花钱的，不拦记账的）。 */
+    /** 交接宽限窗：交接后本 mod 主线程重活让路，与 CommitGate 同一条纪律（拦花钱的，不拦记账的）。 */
     private static final long HANDOVER_GRACE_MS = 50L;
 
     /** 唯一协作者：维度池（存储 + 机制）。 */
     static final StpDimensionPool POOL = new StpDimensionPool();
 
     // ---- 交接意图状态机（协议层，全部留在这里）----
-    /** 交接门只认它，不认「池里有没有条目」（否则劫持非 STP 传送）。 */
     private static volatile ResourceKey<Level> stpIntentDim;
     private static volatile long stpIntentMs;
     /** 已交接的 level：观察窗锚点 + 队列残留区块的直写目标。 */
@@ -108,10 +100,9 @@ public final class StpClientState {
 
     // ---- 交接门：策略在这里，机制在池 ----
     /**
-     * 判定顺序（每条 vanilla 回退路径都作废意图 + 撤销无缝标志）：
-     * 无条目 → vanilla；已过期 → 弃条目；无 STP 意图（指令 tp / 其他 mod 传送 /
-     * 死亡重生）→ 弃条目；零区块数据 → 弃意图但条目保留（下次 prepare 可复用）。
-     * 全过 → 交接：意图一次性消费，宽限窗上膛（只挂成功路径）。
+     * 判定顺序：无条目 → vanilla；已过期 → 弃条目；无 STP 意图（指令 tp /
+     * 其他 mod 传送 / 死亡重生）→ 弃条目；零区块数据 → 弃意图但条目保留
+     * （下次 prepare 可复用）。全过 → 交接：意图一次性消费，宽限窗上膛（只挂成功路径）。
      */
     public static ClientLevel consumePreparedLevel(ResourceKey<Level> requestedDimension) {
         StpDimensionPool.Prepared p = POOL.entry(requestedDimension);

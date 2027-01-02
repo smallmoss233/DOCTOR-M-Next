@@ -135,6 +135,8 @@ public final class StpDimensionPool {
     private volatile long lastMemoryWarnMs;
     /** animateTick 兜底中心 Y（世界坐标）。 */
     private static final int AMBIENT_TICK_FALLBACK_Y = 64;
+    /** 影世界粒子段告警节流：同一维度 10s 一条（复用 FAR_WARN_INTERVAL_MS）。 */
+    private final Map<ResourceKey<Level>, Long> PARTICLE_WARN_MS = new ConcurrentHashMap<>();
 
     // ---- Prepared：池内单条目 ----
     static final class Prepared {
@@ -883,13 +885,16 @@ public final class StpDimensionPool {
 
     // ---- 影世界步进（遍历全池）----
     /** 每 tick：时间推进 + 实体 tick（挥拳/红闪/倒地动画在这里推进）。刻意不 touch。 */
+    /** 每 tick：时间推进 + 实体 tick（挥拳/红闪/倒地动画在这里推进）。刻意不 touch。 */
     public void tickShadowWorld() {
         Minecraft mc = Minecraft.getInstance();
+        // 断开连接后 gameMode 已置空，animateTick 内部会 NPE 刷屏；无主世界期间影世界无需步进
+        if (mc.gameMode == null || mc.level == null) return;
         // 时钟回填：雨幕纹理偏移和云位移都读 level.getGameTime()，prepared level
         // 不推进就是「滑一小段弹回原位」。gameTime 全维度共享，直接跟主 level。
         // 26.3 实锤：setter 叫 setTimeFromServer，只写 clientLevelData.gameTime、不碰 clockManager——
         // 时钟挂在 connection 上全 level 共享，主 level 的 tick() 已在推它，prepared 绝不能调 tick()/tickTime()。
-        long gameTime = mc.level != null ? mc.level.getGameTime() : -1L;
+        long gameTime = mc.level.getGameTime();
         for (Prepared p : POOL.values()) {
             if (p.isExpired(System.currentTimeMillis())) continue;
             // 26.3 的 ClientLevel 没有 dayTime 存储：dayTime 只住在这里 → GlobalSettingsUniform
@@ -899,7 +904,7 @@ public final class StpDimensionPool {
             //（SKY_COLOR / SKY_LIGHT_FACTOR / AMBIENT_PARTICLES 是 time-based 缓存层，
             // 不失效就停在第一次算的值——光照贴图提取器读的正是这些）
             try {
-                if (gameTime >= 0L) p.level.setTimeFromServer(gameTime);
+                p.level.setTimeFromServer(gameTime);
                 p.level.environmentAttributes().invalidateTickCache();
             } catch (Throwable t) {
                 StpConfig.warn("shadow clock {} failed", p.dimension.identifier(), t);
@@ -923,9 +928,18 @@ public final class StpDimensionPool {
                 }
                 p.particleEngine.tick();
             } catch (Throwable t) {
-                StpConfig.warn("shadow particles {} failed", p.dimension.identifier(), t);
+                warnShadowParticles(p.dimension, t);
             }
         }
+    }
+
+    /** 影世界粒子段告警节流：同一维度 10s 一条。catch 兜底不构成刷屏豁免。 */
+    private void warnShadowParticles(ResourceKey<Level> dim, Throwable t) {
+        long now = System.currentTimeMillis();
+        Long prev = PARTICLE_WARN_MS.get(dim);
+        if (prev != null && now - prev < FAR_WARN_INTERVAL_MS) return;
+        PARTICLE_WARN_MS.put(dim, now);
+        StpConfig.warn("shadow particles {} failed", dim.identifier(), t);
     }
 
     /** ClientLevel.addParticle 改道口。@return true = 已改道 */

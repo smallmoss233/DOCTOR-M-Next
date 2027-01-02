@@ -11,28 +11,20 @@ import net.minecraft.client.gui.screens.Screen;
 import java.util.function.Supplier;
 
 public final class DMClientNetwork {
-
     private DMClientNetwork() {}
 
     public static void register() {
         // 外观 UI（只带外观数据 → 直达外观页，返回即关屏）
-        ClientHandlers.handle(DMNetwork.OPEN_APPEARANCE_SCREEN, payload ->
-                openScreen(() -> TardisControlScreen.forAppearance(payload.tardisId(), payload.appearanceId())));
-
+        ClientHandlers.handle(DMNetwork.OPEN_APPEARANCE_SCREEN, payload -> openScreen(() -> TardisControlScreen.forAppearance(payload.tardisId(), payload.appearanceId())));
         // 内饰 UI
-        ClientHandlers.handle(DMNetwork.OPEN_INTERIOR_SCREEN, payload ->
-                openScreen(() -> TardisControlScreen.forInterior(
-                        payload.tardisId(), payload.currentInterior(), payload.availableInteriors())));
-
+        ClientHandlers.handle(DMNetwork.OPEN_INTERIOR_SCREEN, payload -> openScreen(() -> TardisControlScreen.forInterior(
+                payload.tardisId(), payload.currentInterior(), payload.availableInteriors())));
         // 自动巡航 UI（服务端只让骑在 RWF 上的人开，客户端不重复校验）
-        ClientHandlers.handle(DMNetwork.OPEN_AUTOPILOT_SCREEN, payload ->
-                openScreen(() -> TardisControlScreen.forAutopilot(payload.x(), payload.z())));
-
-        // 控制台主页 UI（电脑控件点击 → 服务端发下 tardisId / 外观 / 内饰列表 / 坐标）
-        ClientHandlers.handle(DMNetwork.OPEN_CONTROL_SCREEN, payload ->
-                openScreen(() -> TardisControlScreen.forControl(
-                        payload.tardisId(), payload.appearanceId(), payload.availableInteriors(),
-                        payload.x(), payload.z())));
+        ClientHandlers.handle(DMNetwork.OPEN_AUTOPILOT_SCREEN, payload -> openScreen(() -> TardisControlScreen.forAutopilot(payload.x(), payload.z())));
+        // 控制台主页 UI（电脑控件点击 → 服务端发下 tardisId / 外观 / 内饰列表 / 真实当前内饰 / 坐标）
+        ClientHandlers.handle(DMNetwork.OPEN_CONTROL_SCREEN, payload -> openScreen(() -> TardisControlScreen.forControl(
+                payload.tardisId(), payload.appearanceId(), payload.availableInteriors(),
+                payload.currentInterior(), payload.x(), payload.z())));
     }
 
     private static void openScreen(Supplier<Screen> screen) {

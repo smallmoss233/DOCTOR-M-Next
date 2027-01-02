@@ -2,6 +2,7 @@ package doctor_m.client.gui;
 
 import doctor_m.client.gui.pip.GuiBedrockModelRenderState;
 import doctor_m.client.network.DMClientNetwork;
+import doctor_m.client.tardis.TardisStatusClientState;
 import doctor_m.client.tardis.appearance.TardisAppearanceAssets;
 import doctor_m.network.DMPayloads;
 import doctor_m.tardis.appearance.TardisAppearance;
@@ -16,9 +17,12 @@ import mosslib.core.render.BedrockRenderPipeline;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
+import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.level.Level;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -27,17 +31,19 @@ import java.util.Objects;
 import java.util.UUID;
 
 /**
- * TARDIS 控制台：主页 + 内饰 + 外观 + 自动巡航，一个类四个页。
- * 主页按钮打开各页，各页底部返回主页（主页不可用时直接关屏）。
+ * TARDIS 控制台：主页（AIT 风格仪表盘）+ 内饰 + 外观 + 自动巡航，一个类四个页。
+ * 主页 = 左侧实时状态面板（当前位置 / 目的地 / 航程）+ 右侧入口按钮；
+ * 自动巡航只从 RWF 入口打开，主页不再提供。
  */
 public class TardisControlScreen extends Gui.PagedScreen {
-
     private static final Logger LOGGER = LoggerFactory.getLogger("TARDIS");
 
     // 内嵌面板配色（与 VectorSpec.TARDIS 同一套）
     private static final int C_PANEL_INNER = 0x25FFFFFF;
     private static final int C_PANEL_BORDER = 0x40FFFFFF;
     private static final int C_DIVIDER = 0x30FFFFFF;
+    private static final int C_PROGRESS_BG = 0x40FFFFFF;
+    private static final int C_PROGRESS_FG = 0xFF3FD05A;
 
     // ===== 输入 =====
     private final UUID tardisId;
@@ -55,15 +61,13 @@ public class TardisControlScreen extends Gui.PagedScreen {
     private List<String> allCategories = List.of();
     private List<TardisAppearance> currentGroupList = List.of();
     private Component autopilotError;
-
     private final boolean interiorProvided;
     private final boolean appearanceProvided;
     private final boolean autopilotProvided;
     private final String initialPage;
     private final boolean homeUsable;
 
-    public TardisControlScreen(UUID tardisId, Identifier originalInteriorId, List<Identifier> availableInteriors,
-                               Identifier originalAppearanceId, double curX, double curZ, String initialPage) {
+    public TardisControlScreen(UUID tardisId, Identifier originalInteriorId, List<Identifier> availableInteriors, Identifier originalAppearanceId, double curX, double curZ, String initialPage) {
         super(Component.translatable("doctor_m.screen.home.title"));
         this.tardisId = tardisId;
         this.availableInteriors = availableInteriors != null ? availableInteriors : List.of();
@@ -72,13 +76,13 @@ public class TardisControlScreen extends Gui.PagedScreen {
         this.curX = curX;
         this.curZ = curZ;
         this.initialPage = initialPage;
-
         this.interiorProvided = availableInteriors != null;
         this.appearanceProvided = originalAppearanceId != null;
         this.autopilotProvided = !Double.isNaN(curX);
-        int available = (interiorProvided ? 1 : 0) + (appearanceProvided ? 1 : 0) + (autopilotProvided ? 1 : 0);
-        this.homeUsable = available >= 2 || "home".equals(initialPage);
-
+        // ★ 主页现在只要「内饰 / 外观」任一可用就值得开（还有实时状态面板撑着）；
+        //   自动巡航不再算数——它是 RWF 模式专属，不走主页。
+        int available = (interiorProvided ? 1 : 0) + (appearanceProvided ? 1 : 0);
+        this.homeUsable = available >= 1 || "home".equals(initialPage);
         this.previewingInterior = originalInteriorId;
         this.previewingAppearance = originalAppearanceId;
         for (int i = 0; i < this.availableInteriors.size(); i++) {
@@ -99,22 +103,20 @@ public class TardisControlScreen extends Gui.PagedScreen {
         return new TardisControlScreen(tardisId, null, null, appearanceId, Double.NaN, Double.NaN, "appearance");
     }
 
-    /** 自动巡航入口：只有坐标 */
+    /** 自动巡航入口：只有坐标（RWF 模式专属） */
     public static TardisControlScreen forAutopilot(double x, double z) {
         return new TardisControlScreen(null, null, null, null, x, z, "autopilot");
     }
 
-    /** 控制台电脑入口：完整主页（外观 + 内饰 + 自动巡航） */
-    public static TardisControlScreen forControl(UUID tardisId, Identifier appearanceId,
-                                                 List<Identifier> availableInteriors,
-                                                 double x, double z) {
-        Identifier currentInterior = availableInteriors == null || availableInteriors.isEmpty()
-                ? null : availableInteriors.get(0);
-        return new TardisControlScreen(tardisId, currentInterior, availableInteriors,
-                appearanceId, x, z, "home");
+    /** 控制台电脑入口：完整主页。currentInterior 来自服务端的真实当前内饰。 */
+    public static TardisControlScreen forControl(UUID tardisId, Identifier appearanceId, List<Identifier> availableInteriors,
+                                                 Identifier currentInterior, double x, double z) {
+        Identifier current = currentInterior != null ? currentInterior
+                : (availableInteriors == null || availableInteriors.isEmpty() ? null : availableInteriors.get(0));
+        return new TardisControlScreen(tardisId, current, availableInteriors, appearanceId, x, z, "home");
     }
 
-    /** 返回主页；主页不可用就关屏（保持原来的行为） */
+    /** 返回主页；主页不可用就关屏 */
     private void backOrClose() {
         if (homeUsable) show("home");
         else onClose();
@@ -126,42 +128,33 @@ public class TardisControlScreen extends Gui.PagedScreen {
 
     @Override
     protected void define(Book book) {
-        // ================= 主页 =================
-        if (homeUsable) {
-            int n = (interiorProvided ? 1 : 0) + (appearanceProvided ? 1 : 0) + (autopilotProvided ? 1 : 0);
-            int[] ys = n >= 3 ? new int[]{70, 96, 122} : new int[]{83, 109, 135};
 
+        // ================= 主页（AIT 风格仪表盘） =================
+        if (homeUsable) {
             var home = book.page("home", 440, 260)
                     .skin(Gui.vector(Gui.VectorSpec.TARDIS))
                     .layout("default", l -> {
-                        l.put("home_div", 16, 42, 408, 1)
-                                .put("home_hint", 0, 152, 440, 10)
-                                .put("home_div2", 16, 214, 408, 1)
+                        l.put("home_status", 16, 42, 190, 172)      // ★ 190 → 172，和右面板底边对齐
+                                .put("home_side", 216, 42, 208, 172)
+                                .put("home_hint", 216, 150, 208, 40)
+                                .put("home_bottomdiv", 16, 214, 408, 1)
                                 .put("home_close", 150, 224, 140, 20);
                         int slot = 0;
-                        if (interiorProvided) l.put("home_interior", 110, ys[slot++], 220, 20);
-                        if (appearanceProvided) l.put("home_appearance", 110, ys[slot++], 220, 20);
-                        if (autopilotProvided) l.put("home_autopilot", 110, ys[slot++], 220, 20);
+                        if (interiorProvided) l.put("home_interior", 230, 60 + slot++ * 28, 180, 20);
+                        if (appearanceProvided) l.put("home_appearance", 230, 60 + slot * 28, 180, 20);
                     });
-
-            home.divider("home_div", C_DIVIDER);
+            home.draw("home_status", this::drawHomeStatus)
+                    .draw("home_side", (g, r, t) -> drawInnerPanel(g, r.left(), r.top(), r.w, r.h));
             if (interiorProvided) {
-                home.button("home_interior", Component.translatable("doctor_m.screen.home.interior"),
-                        () -> show("interior"));
+                home.button("home_interior", Component.translatable("doctor_m.screen.home.interior"), () -> show("interior"));
             }
             if (appearanceProvided) {
-                home.button("home_appearance", Component.translatable("doctor_m.screen.home.appearance"),
-                        () -> show("appearance"));
+                home.button("home_appearance", Component.translatable("doctor_m.screen.home.appearance"), () -> show("appearance"));
             }
-            if (autopilotProvided) {
-                home.button("home_autopilot", Component.translatable("doctor_m.screen.home.autopilot"),
-                        () -> show("autopilot"));
-            }
-
             home.draw("home_hint", (g, r, t) -> g.centeredText(
                             Component.translatable("doctor_m.screen.home.hint").withStyle(ChatFormatting.GRAY),
                             r.centerX(), r.top(), 0xFFFFFFFF))
-                    .divider("home_div2", C_DIVIDER)
+                    .divider("home_bottomdiv", C_DIVIDER)
                     .button("home_close", Component.translatable("gui.done"), this::onClose);
         }
 
@@ -237,7 +230,7 @@ public class TardisControlScreen extends Gui.PagedScreen {
                             r.centerX(), r.top(), 0xFFFFFFFF);
                 });
 
-        // ================= 自动巡航 =================
+        // ================= 自动巡航（RWF 模式专属，主页不再进） =================
         book.page("autopilot", 260, 184)
                 .skin(Gui.vector(Gui.VectorSpec.TARDIS))
                 .title(Component.translatable("doctor_m.autopilot.title"))
@@ -266,7 +259,6 @@ public class TardisControlScreen extends Gui.PagedScreen {
                         .withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD), this::startAutopilot)
                 .button("auto_back", Component.translatable("doctor_m.autopilot.back"), this::backOrClose);
 
-        // 直达指定页（此时 host 还是 null，只改 currentId）
         if (initialPage != null && book.has(initialPage)) {
             show(initialPage);
         }
@@ -278,11 +270,9 @@ public class TardisControlScreen extends Gui.PagedScreen {
 
     @Override
     protected void init() {
-        // 外观分类同步（原 TardisAppearanceScreen.init 的逻辑）
         allCategories = TardisAppearanceRegistry.allCategories();
         if (!allCategories.isEmpty()) {
             TardisAppearance original = TardisAppearanceRegistry.get(originalAppearanceId);
-            // category 现在带 :leader 之类后缀，要提取纯分类名再比对
             String rawCategory = original != null ? original.category() : null;
             String extracted = TardisAppearanceRegistry.extractCategoryName(rawCategory);
             int idx = allCategories.indexOf(extracted);
@@ -290,12 +280,9 @@ public class TardisControlScreen extends Gui.PagedScreen {
             currentCategory = allCategories.get(categoryIndex);
             currentGroupList = TardisAppearanceRegistry.byCategory(currentCategory);
         }
-
         boolean noInterior = availableInteriors.isEmpty();
         boolean noAppearance = allCategories.isEmpty();
-
         super.init();
-
         if (noInterior) {
             page("interior").element("interior_apply").setEnabled(false);
             page("interior").element("interior_done").setEnabled(false);
@@ -304,6 +291,19 @@ public class TardisControlScreen extends Gui.PagedScreen {
             page("appearance").element("app_apply").setEnabled(false);
             page("appearance").element("app_close").setEnabled(false);
         }
+        // ★ 开始接收实时状态推送
+        if (homeUsable && tardisId != null) {
+            ClientPlayNetworking.send(new DMPayloads.WatchTardisStatus(tardisId, true));
+        }
+    }
+
+    @Override
+    public void onClose() {
+        // ★ 停止推送（主页没开成 / RWF 直达页时 tardisId 为 null，自动跳过）
+        if (tardisId != null) {
+            ClientPlayNetworking.send(new DMPayloads.WatchTardisStatus(tardisId, false));
+        }
+        super.onClose();
     }
 
     // ============================================================
@@ -318,9 +318,19 @@ public class TardisControlScreen extends Gui.PagedScreen {
 
     private void applyInterior() {
         if (previewingInterior == null) return;
+        if (Objects.equals(previewingInterior, originalInteriorId)) {
+            if (Minecraft.getInstance().player != null) {
+                Minecraft.getInstance().player.sendOverlayMessage(
+                        Component.translatable("message.doctor_m.tardis.interior.same_as_current")
+                                .withStyle(ChatFormatting.GOLD));
+            }
+            backOrClose();
+            return;
+        }
         ClientPlayNetworking.send(new DMPayloads.SetTardisInterior(tardisId, previewingInterior));
         backOrClose();
     }
+
 
     private Component getLocalizedName(Identifier id) {
         String key = "doctor_m.interior." + id.getNamespace() + "." + id.getPath().replace("/", ".");
@@ -380,7 +390,6 @@ public class TardisControlScreen extends Gui.PagedScreen {
         backOrClose();
     }
 
-    /** "~" = 当前坐标，"~+200" = 当前 + 200，纯数字 = 绝对坐标。 */
     private static Integer parse(String s, double cur) {
         try {
             s = s.trim();
@@ -409,11 +418,117 @@ public class TardisControlScreen extends Gui.PagedScreen {
         g.fill(x + w - 1, y, x + w, y + h, C_PANEL_BORDER);
     }
 
-    // ---------- 内饰 ----------
+    // ---------- 主页实时状态 ----------
+    private void drawHomeStatus(Painter g, Rect r, float tick) {
+        drawInnerPanel(g, r.left(), r.top(), r.w, r.h);
+        int x = r.left() + 10;
+        int right = r.right() - 10;
+        int valX = x + 30;          // ★ 值列统一收到 x+30（原来 x+60 离标签太远）
+        int y = r.top() + 8;
+        g.centeredText(Component.translatable("doctor_m.screen.home.status.title")
+                .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD), r.centerX(), y, 0xFFFFFFFF);
+        y += 13;
+        g.fill(x, y, right, y + 1, C_DIVIDER);
+        y += 7;
 
+        DMPayloads.SyncTardisStatus st = TardisStatusClientState.get(tardisId);
+        if (st == null) {
+            g.centeredText(Component.translatable("doctor_m.screen.home.status.waiting")
+                    .withStyle(ChatFormatting.DARK_GRAY), r.centerX(), y + 30, 0xFFFFFFFF);
+            return;
+        }
+
+        // 当前位置（维度名 / 坐标 / 朝向）
+        g.text(Component.translatable("doctor_m.screen.home.status.current").withStyle(ChatFormatting.GRAY), x, y, 0xFFFFFFFF);
+        y += 11;
+        g.text(dimensionName(st.dim()).withStyle(ChatFormatting.WHITE), x, y, 0xFFFFFFFF);
+        y += 11;
+        g.text(Component.literal(posText(st.pos())).withStyle(ChatFormatting.WHITE), x, y, 0xFFFFFFFF);
+        y += 11;
+        g.text(Component.translatable("doctor_m.screen.home.status.facing").withStyle(ChatFormatting.GRAY), x, y, 0xFFFFFFFF);
+        if (st.facing() != null) {
+            g.text(directionName(st.facing()).withStyle(ChatFormatting.WHITE), valX, y, 0xFFFFFFFF);   // ★
+        }
+        y += 14;
+
+        // 航线目的地（维度名 / 坐标 / 降落朝向）
+        g.text(Component.translatable("doctor_m.screen.home.status.destination").withStyle(ChatFormatting.GRAY), x, y, 0xFFFFFFFF);
+        y += 11;
+        if (st.destDim() == null || st.destPos() == null) {
+            g.text(Component.translatable("doctor_m.screen.home.status.none")
+                    .withStyle(ChatFormatting.DARK_GRAY), x, y, 0xFFFFFFFF);
+        } else {
+            g.text(dimensionName(st.destDim()).withStyle(ChatFormatting.WHITE), x, y, 0xFFFFFFFF);
+            y += 11;
+            g.text(Component.literal(posText(st.destPos())).withStyle(ChatFormatting.WHITE), x, y, 0xFFFFFFFF);
+        }
+        y += 11;
+        // ★ 降落朝向：控制台「降落朝向」拨盘的目标，落地那一刻才应用；和当前外壳朝向不同时用水色提示
+        g.text(Component.translatable("doctor_m.screen.home.status.facing").withStyle(ChatFormatting.GRAY), x, y, 0xFFFFFFFF);
+        if (st.facingTarget() != null) {
+            boolean differs = st.facingTarget() != st.facing();
+            g.text(directionName(st.facingTarget())
+                    .withStyle(differs ? ChatFormatting.AQUA : ChatFormatting.WHITE), valX, y, 0xFFFFFFFF);
+        }
+        y += 14;
+
+        // 航程进度条
+        g.text(Component.translatable("doctor_m.screen.home.status.progress").withStyle(ChatFormatting.GRAY), x, y, 0xFFFFFFFF);
+        int barW = right - x;
+        int barY = y + 11;
+        g.fill(x, barY, x + barW, barY + 6, C_PROGRESS_BG);
+        int fillW = Math.round(barW * Math.max(0f, Math.min(1f, st.progress())));
+        g.fill(x, barY, x + fillW, barY + 6, C_PROGRESS_FG);
+        g.centeredText(Component.literal(Math.round(st.progress() * 100f) + "%")
+                .withStyle(ChatFormatting.GREEN), r.centerX(), barY + 9, 0xFFFFFFFF);
+        y = barY + 20;
+
+        // 状态
+        g.text(Component.translatable("doctor_m.screen.home.status.state").withStyle(ChatFormatting.GRAY), x, y, 0xFFFFFFFF);
+        String s = st.state() == null ? "" : st.state();
+        g.text(Component.translatableWithFallback("doctor_m.state." + s, s)
+                .withStyle(stateColor(s)), valX, y, 0xFFFFFFFF);   // ★ 同列对齐
+    }
+
+    /** 维度名交给客户端翻译；键 dimension.<ns>.<path>，缺键拆路径拼英文兜底（抄 DimensionBehavior）。 */
+    private static MutableComponent dimensionName(ResourceKey<Level> dim) {
+        Identifier id = dim.identifier();
+        // translatableWithFallback 在 26.3 声明返回 Component，实际对象是 MutableComponent
+        return (MutableComponent) Component.translatableWithFallback(
+                "dimension." + id.getNamespace() + "." + id.getPath(), englishFromPath(id.getPath()));
+    }
+
+    /** {@code the_end} → {@code The End}；{@code titan} → {@code Titan}。只在缺键时露面。 */
+    private static String englishFromPath(String path) {
+        StringBuilder sb = new StringBuilder(path.length());
+        for (String part : path.split("[_/.]")) {
+            if (part.isEmpty()) continue;
+            if (!sb.isEmpty()) sb.append(' ');
+            sb.append(Character.toUpperCase(part.charAt(0))).append(part.substring(1));
+        }
+        return sb.toString();
+    }
+
+    /** 方向显示名：键 doctor_m.direction.<name>，缺失回退中文单字（抄 LandingFacingBehavior）。 */
+    private static MutableComponent directionName(Direction d) {
+        String fallback = switch (d) {
+            case NORTH -> "North";
+            case EAST -> "East";
+            case SOUTH -> "South";
+            case WEST -> "West";
+            default -> d.getName();
+        };
+        // 同 dimensionName：26.3 声明返回 Component，实际对象是 MutableComponent
+        return (MutableComponent) Component.translatableWithFallback("doctor_m.direction." + d.getName(), fallback);
+    }
+
+    private static String posText(net.minecraft.core.BlockPos p) {
+        return p.getX() + ", " + p.getY() + ", " + p.getZ();
+    }
+
+    // ---------- 内饰 ----------
     private void drawInteriorPreview(Painter g, Rect r, float tick) {
         if (availableInteriors.isEmpty() || previewingInterior == null) return;
-
         Identifier texturePath = Identifier.fromNamespaceAndPath(
                 previewingInterior.getNamespace(), "textures/gui/interior_preview/" + previewingInterior.getPath() + ".png");
         var mc = Minecraft.getInstance();
@@ -434,13 +549,9 @@ public class TardisControlScreen extends Gui.PagedScreen {
 
     private void drawInteriorName(Painter g, Rect r, float tick) {
         if (availableInteriors.isEmpty()) return;
-
-        Component displayName = previewingInterior != null
-                ? getLocalizedName(previewingInterior)
-                : Component.translatable("doctor_m.screen.interior.unknown");
+        Component displayName = previewingInterior != null ? getLocalizedName(previewingInterior) : Component.translatable("doctor_m.screen.interior.unknown");
         MutableComponent nameText = Component.translatable("doctor_m.screen.interior.current")
                 .append(displayName.copy().withStyle(ChatFormatting.WHITE));
-
         if (Objects.equals(previewingInterior, originalInteriorId)) {
             nameText.append(Component.translatable("doctor_m.screen.interior.applied")
                     .withStyle(ChatFormatting.GREEN));
@@ -450,7 +561,6 @@ public class TardisControlScreen extends Gui.PagedScreen {
 
     private void drawInteriorId(Painter g, Rect r, float tick) {
         if (availableInteriors.isEmpty()) return;
-
         String idStr = previewingInterior != null ? previewingInterior.toString() : "null";
         g.text(Component.translatable("doctor_m.screen.interior.id", idStr)
                 .withStyle(ChatFormatting.DARK_GRAY), r.left(), r.top(), 0xFFFFFFFF);
@@ -458,9 +568,7 @@ public class TardisControlScreen extends Gui.PagedScreen {
 
     private void drawInteriorInfo(Painter g, Rect r, float tick) {
         if (availableInteriors.isEmpty()) return;
-
         drawInnerPanel(g, r.left(), r.top(), r.w, r.h);
-
         int x = r.left() + 8;
         int y = r.top() + 8;
         g.text(Component.translatable("doctor_m.screen.interior.tips").withStyle(ChatFormatting.GOLD), x, y, 0xFFFFFFFF);
@@ -473,21 +581,16 @@ public class TardisControlScreen extends Gui.PagedScreen {
     }
 
     // ---------- 外观 ----------
-
     private void drawAppearancePreview(Painter g, Rect r, float tick) {
         if (allCategories.isEmpty()) return;
-
         TardisAppearance previewApp = TardisAppearanceRegistry.get(previewingAppearance);
         if (previewApp == null || !(previewApp.exterior() instanceof TardisAsset.Bedrock b)) return;
-
         BedrockModelRef ref = BedrockRenderPipeline.resolve(b.geometry(), b.texture());
         if (ref == null) return;
-
         float yaw = (System.currentTimeMillis() % 20000L) / 20000f * 360f;
         g.raw().guiRenderState.addPicturesInPictureState(new GuiBedrockModelRenderState(
                 ref.geometry(), ref.sprite(), yaw,
-                r.left() + 4, r.top() + 4, r.right() - 4, r.bottom() - 4,
-                1.0f, null));
+                r.left() + 4, r.top() + 4, r.right() - 4, r.bottom() - 4, 1.0f, null));
     }
 
     private void drawAppearanceName(Painter g, Rect r, float tick) {
@@ -499,7 +602,6 @@ public class TardisControlScreen extends Gui.PagedScreen {
                 .withStyle(ChatFormatting.GRAY)
                 .append(displayName.copy().withStyle(ChatFormatting.WHITE));
         if (isOriginal) {
-            // 空格由翻译键 " (已应用)" 提供，不要在这里手动加
             nameText.append(Component.translatable("doctor_m.screen.appearance.applied")
                     .withStyle(ChatFormatting.GREEN));
         }
@@ -508,7 +610,6 @@ public class TardisControlScreen extends Gui.PagedScreen {
 
     private void drawAppearanceCategory(Painter g, Rect r, float tick) {
         if (allCategories.isEmpty()) return;
-
         Component catLabel = TardisAppearanceRegistry.getCategoryComponent(currentCategory);
         g.text(Component.translatable("doctor_m.screen.appearance.category").withStyle(ChatFormatting.GRAY)
                 .append(catLabel.copy().withStyle(ChatFormatting.WHITE)), r.left(), r.top(), 0xFFFFFFFF);
@@ -516,12 +617,9 @@ public class TardisControlScreen extends Gui.PagedScreen {
 
     private void drawAppearanceInfo(Painter g, Rect r, float tick) {
         if (allCategories.isEmpty()) return;
-
         drawInnerPanel(g, r.left(), r.top(), r.w, r.h);
-
         TardisAppearance preview = TardisAppearanceRegistry.get(previewingAppearance);
         boolean isVariant = preview != null && preview.variant();
-
         int x = r.left() + 8;
         int y = r.top() + 8;
         if (isVariant) {
@@ -536,7 +634,6 @@ public class TardisControlScreen extends Gui.PagedScreen {
     }
 
     // ---------- 自动巡航 ----------
-
     private void drawAutopilotHint(Painter g, Rect r, float tick) {
         if (autopilotError != null) {
             g.centeredText(autopilotError, r.centerX(), r.top(), 0xFFFFFFFF);
@@ -544,5 +641,16 @@ public class TardisControlScreen extends Gui.PagedScreen {
             g.centeredText(Component.translatable("doctor_m.autopilot.hint_pos", (int) curX, (int) curZ)
                     .withStyle(ChatFormatting.GRAY), r.centerX(), r.top(), 0xFFFFFFFF);
         }
+    }
+
+    /** 状态按相位配色：飞行相位水色、坠机红色、关机灰、待机绿。 */
+    private static ChatFormatting stateColor(String s) {
+        return switch (s) {
+            case "STANDBY" -> ChatFormatting.GREEN;
+            case "TAKEOFF", "FLYING", "LANDING", "RWF" -> ChatFormatting.AQUA;
+            case "CRASHING", "CRASHED" -> ChatFormatting.RED;
+            case "POWER_OFF" -> ChatFormatting.DARK_GRAY;
+            default -> ChatFormatting.GOLD;
+        };
     }
 }

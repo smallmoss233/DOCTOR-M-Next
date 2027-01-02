@@ -35,13 +35,11 @@ public final class TardisInteriorManager {
     public static void ensureInterior(MinecraftServer server, TardisData data) {
         ServerLevel level = TardisManager.getOrCreateInteriorLevel(server, data);
         if (level == null) return;
-
+        if (data.isInteriorChanging()) {
+            startInteriorSwap(server, data, level);
+            return;
+        }
         if (data.interiorBuilt()) {
-            if (data.isInteriorChanging()) {
-                startInteriorSwap(server, data, level);
-                return;
-            }
-            // (healAtStartup 已被移至 DoorManager，这里直接调用即可)
             TardisDoorManager.addSpareDoor(server, data, data.interiorPos());
             return;
         }

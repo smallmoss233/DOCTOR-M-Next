@@ -21,15 +21,14 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * 控制台电脑控件：点击后打开控制台主页面（外观 / 内饰 / 自动巡航），不推进档位。
+ * 控制台电脑控件：点击后打开控制台主页面（外观 / 内饰 / 实时状态），不推进档位。
  * 主入口是 {@link #onTierChanged}——框架把 1 档归一化成 2 档 CYCLE，每次点击档位必变；
  * {@link #onClick} 仅作兼容转发，两条路径行为一致。
  */
 public final class ComputerBehavior implements ControlBehavior {
 
     @Override
-    public void onTierChanged(ServerLevel level, TardisData data, ConsoleControlEntity entity,
-                              @Nullable ServerPlayer player, ClickType click, int oldTier, int newTier) {
+    public void onTierChanged(ServerLevel level, TardisData data, ConsoleControlEntity entity, @Nullable ServerPlayer player, ClickType click, int oldTier, int newTier) {
         if (player == null) return;
         BlockPos cp = entity.getConsolePos();
         if (cp == null || !(level.getBlockEntity(cp) instanceof TardisConsoleBlockEntity console)) return;
@@ -52,8 +51,9 @@ public final class ComputerBehavior implements ControlBehavior {
         MinecraftServer server = player.level().getServer();
         if (server == null) return;
         Identifier appearanceId = data == null ? null : data.appearanceId();
+        Identifier currentInterior = data == null ? null : data.interiorId();
         List<Identifier> availableInteriors = TardisInteriorRegistry.getAvailableInteriors(server);
         ServerPlayNetworking.send(player, new DMPayloads.OpenControlScreen(
-                tardisId, appearanceId, availableInteriors, player.getX(), player.getZ()));
+                tardisId, appearanceId, availableInteriors, currentInterior, player.getX(), player.getZ()));
     }
 }

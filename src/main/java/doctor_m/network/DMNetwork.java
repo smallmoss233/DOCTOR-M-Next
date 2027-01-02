@@ -4,9 +4,9 @@ import doctor_m.block.entity.TardisConsoleBlockEntity;
 import doctor_m.tardis.TardisManager;
 import doctor_m.tardis.appearance.TardisAppearanceRegistry;
 import doctor_m.tardis.data.TardisData;
+import doctor_m.tardis.data.TardisStatusBroadcaster;
 import doctor_m.tardis.entities.RwfTardisEntity;
 import doctor_m.tardis.flight.RwfManager;
-import doctor_m.tardis.stp.StpManager;
 import mosslib.core.api.PayloadRegistrar;
 import mosslib.core.api.ServerHandlers;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
@@ -22,37 +22,25 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import static doctor_m.DOCTOR_M.MOD_ID;
 
 public final class DMNetwork {
-
     private DMNetwork() {}
 
     private static final PayloadRegistrar REG = new PayloadRegistrar(MOD_ID);
 
-    public static final CustomPacketPayload.Type<DMPayloads.SetTardisAppearance> SET_APPEARANCE =
-            REG.c2s("set_appearance", DMPayloads.SetTardisAppearance.CODEC);
-    public static final CustomPacketPayload.Type<DMPayloads.SetTardisInterior> SET_INTERIOR =
-            REG.c2s("set_interior", DMPayloads.SetTardisInterior.CODEC);
-    public static final CustomPacketPayload.Type<DMPayloads.SyncConsoleControls> SYNC_CONSOLE_CONTROLS =
-            REG.c2s("sync_console_controls", DMPayloads.SyncConsoleControls.CODEC);
-    public static final CustomPacketPayload.Type<DMPayloads.SetRwfThrottle> SET_RWF_THROTTLE =
-            REG.c2s("set_rwf_throttle", DMPayloads.SetRwfThrottle.CODEC);
-    public static final CustomPacketPayload.Type<DMPayloads.SetRwfHandbrake> SET_RWF_HANDBRAKE =
-            REG.c2s("set_rwf_handbrake", DMPayloads.SetRwfHandbrake.CODEC);
-    public static final CustomPacketPayload.Type<DMPayloads.ToggleRwfStabilizer> TOGGLE_RWF_STABILIZER =
-            REG.c2s("toggle_rwf_stabilizer", DMPayloads.ToggleRwfStabilizer.CODEC);
-    public static final CustomPacketPayload.Type<DMPayloads.TogglePhasing> TOGGLE_RWF_PHASE =
-            REG.c2s("toggle_rwf_phase", DMPayloads.TogglePhasing.CODEC);
-    public static final CustomPacketPayload.Type<DMPayloads.AutopilotKey> AUTOPILOT_KEY =
-            REG.c2s("autopilot_key", DMPayloads.AutopilotKey.CODEC);
-    public static final CustomPacketPayload.Type<DMPayloads.SetAutopilot> SET_AUTOPILOT =
-            REG.c2s("set_autopilot", DMPayloads.SetAutopilot.CODEC);
-    public static final CustomPacketPayload.Type<DMPayloads.OpenAppearanceScreen> OPEN_APPEARANCE_SCREEN =
-            REG.s2c("open_appearance_screen", DMPayloads.OpenAppearanceScreen.CODEC);
-    public static final CustomPacketPayload.Type<DMPayloads.OpenInteriorScreen> OPEN_INTERIOR_SCREEN =
-            REG.s2c("open_interior_screen", DMPayloads.OpenInteriorScreen.CODEC);
-    public static final CustomPacketPayload.Type<DMPayloads.OpenControlScreen> OPEN_CONTROL_SCREEN =
-            REG.s2c("open_control_screen", DMPayloads.OpenControlScreen.CODEC);
-    public static final CustomPacketPayload.Type<DMPayloads.OpenAutopilotScreen> OPEN_AUTOPILOT_SCREEN =
-            REG.s2c("open_autopilot_screen", DMPayloads.OpenAutopilotScreen.CODEC);
+    public static final CustomPacketPayload.Type<DMPayloads.SetTardisAppearance> SET_APPEARANCE = REG.c2s("set_appearance", DMPayloads.SetTardisAppearance.CODEC);
+    public static final CustomPacketPayload.Type<DMPayloads.SetTardisInterior> SET_INTERIOR = REG.c2s("set_interior", DMPayloads.SetTardisInterior.CODEC);
+    public static final CustomPacketPayload.Type<DMPayloads.SyncConsoleControls> SYNC_CONSOLE_CONTROLS = REG.c2s("sync_console_controls", DMPayloads.SyncConsoleControls.CODEC);
+    public static final CustomPacketPayload.Type<DMPayloads.SetRwfThrottle> SET_RWF_THROTTLE = REG.c2s("set_rwf_throttle", DMPayloads.SetRwfThrottle.CODEC);
+    public static final CustomPacketPayload.Type<DMPayloads.SetRwfHandbrake> SET_RWF_HANDBRAKE = REG.c2s("set_rwf_handbrake", DMPayloads.SetRwfHandbrake.CODEC);
+    public static final CustomPacketPayload.Type<DMPayloads.ToggleRwfStabilizer> TOGGLE_RWF_STABILIZER = REG.c2s("toggle_rwf_stabilizer", DMPayloads.ToggleRwfStabilizer.CODEC);
+    public static final CustomPacketPayload.Type<DMPayloads.TogglePhasing> TOGGLE_RWF_PHASE = REG.c2s("toggle_rwf_phase", DMPayloads.TogglePhasing.CODEC);
+    public static final CustomPacketPayload.Type<DMPayloads.AutopilotKey> AUTOPILOT_KEY = REG.c2s("autopilot_key", DMPayloads.AutopilotKey.CODEC);
+    public static final CustomPacketPayload.Type<DMPayloads.SetAutopilot> SET_AUTOPILOT = REG.c2s("set_autopilot", DMPayloads.SetAutopilot.CODEC);
+    public static final CustomPacketPayload.Type<DMPayloads.OpenAppearanceScreen> OPEN_APPEARANCE_SCREEN = REG.s2c("open_appearance_screen", DMPayloads.OpenAppearanceScreen.CODEC);
+    public static final CustomPacketPayload.Type<DMPayloads.OpenInteriorScreen> OPEN_INTERIOR_SCREEN = REG.s2c("open_interior_screen", DMPayloads.OpenInteriorScreen.CODEC);
+    public static final CustomPacketPayload.Type<DMPayloads.OpenControlScreen> OPEN_CONTROL_SCREEN = REG.s2c("open_control_screen", DMPayloads.OpenControlScreen.CODEC);
+    public static final CustomPacketPayload.Type<DMPayloads.OpenAutopilotScreen> OPEN_AUTOPILOT_SCREEN = REG.s2c("open_autopilot_screen", DMPayloads.OpenAutopilotScreen.CODEC);
+    public static final CustomPacketPayload.Type<DMPayloads.SyncTardisStatus> SYNC_TARDIS_STATUS = REG.s2c("sync_tardis_status", DMPayloads.SyncTardisStatus.CODEC);
+    public static final CustomPacketPayload.Type<DMPayloads.WatchTardisStatus> WATCH_TARDIS_STATUS = REG.c2s("watch_tardis_status", DMPayloads.WatchTardisStatus.CODEC);
 
     /** 在 common 初始化器里调用一次。 */
     public static void register() {
@@ -67,6 +55,12 @@ public final class DMNetwork {
         ServerHandlers.handle(TOGGLE_RWF_PHASE, DMNetwork::handleTogglePhasing);
         ServerHandlers.handle(AUTOPILOT_KEY, DMNetwork::handleAutopilotKey);
         ServerHandlers.handle(SET_AUTOPILOT, DMNetwork::handleSetAutopilot);
+        ServerHandlers.handle(WATCH_TARDIS_STATUS, DMNetwork::handleWatchTardisStatus);   // ★
+    }
+
+    /** 主页开关心跳：true = 开始推送实时状态，false = 停止。 */
+    private static void handleWatchTardisStatus(DMPayloads.WatchTardisStatus p, ServerPlayer player) {
+        TardisStatusBroadcaster.setWatching(player.getUUID(), p.tardisId(), p.watching());
     }
 
     private static void handleSetInterior(DMPayloads.SetTardisInterior p, ServerPlayer player) {
@@ -178,7 +172,6 @@ public final class DMNetwork {
     }
 
     private static boolean isOwnerOrOp(ServerPlayer player, TardisData data) {
-        return player.getUUID().equals(data.owner())
-                || player.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER);
+        return player.getUUID().equals(data.owner()) || player.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER);
     }
 }

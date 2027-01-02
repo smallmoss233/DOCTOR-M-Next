@@ -20,15 +20,12 @@ import static doctor_m.DOCTOR_M.MOD_ID;
 public final class TardisData {
 
     /** 默认外观 ID。 */
-    public static final Identifier DEFAULT_APPEARANCE =
-            Identifier.fromNamespaceAndPath(MOD_ID, "tt_capsule_new");
+    public static final Identifier DEFAULT_APPEARANCE = Identifier.fromNamespaceAndPath(MOD_ID, "tt_capsule_new");
     /** 默认内饰 ID。 */
-    public static final Identifier DEFAULT_INTERIOR =
-            Identifier.fromNamespaceAndPath(MOD_ID, "classic_interior");
+    public static final Identifier DEFAULT_INTERIOR = Identifier.fromNamespaceAndPath(MOD_ID, "classic_interior");
 
     private final UUID id;
     private final UUID owner;
-
     private ResourceKey<Level> exteriorDim;
     private BlockPos exteriorPos;
     private Direction exteriorFacing;
@@ -37,7 +34,7 @@ public final class TardisData {
     private Identifier appearanceId;
     private final List<BlockPos> spareDoors = new ArrayList<>();
 
-    // 内饰模板（pending* 与 clear 边界存盘；swapDelay 是推进用临时值，不存盘）
+    // 内饰模板（pending* 与 clear 边界存盘，扁平写进主 CODEC；swapDelay 是推进用临时值，不存盘）
     private Identifier interiorId = DEFAULT_INTERIOR;
     private boolean interiorBuilt = true;
     private Identifier pendingInteriorId = null;
@@ -55,33 +52,29 @@ public final class TardisData {
     /** 自动巡航进行中（服务端内存态，不存档）：稳定器的档位限制在此期间整体让路 */
     private boolean autopilotActive;
 
-    public boolean autopilotActive() { return this.autopilotActive; }
-    public void setAutopilotActive(boolean v) { this.autopilotActive = v; }
+    public boolean autopilotActive() {
+        return this.autopilotActive;
+    }
+
+    public void setAutopilotActive(boolean v) {
+        this.autopilotActive = v;
+    }
 
     // 构造器
-    public TardisData(UUID id, ResourceKey<Level> exteriorDim, BlockPos exteriorPos,
-                      Direction exteriorFacing, BlockPos interiorPos, Direction interiorFacing) {
-        this(id, null, exteriorDim, exteriorPos, exteriorFacing, interiorPos, interiorFacing,
-                DEFAULT_APPEARANCE, List.of());
+
+    public TardisData(UUID id, ResourceKey<Level> exteriorDim, BlockPos exteriorPos, Direction exteriorFacing, BlockPos interiorPos, Direction interiorFacing) {
+        this(id, null, exteriorDim, exteriorPos, exteriorFacing, interiorPos, interiorFacing, DEFAULT_APPEARANCE, List.of());
     }
 
-    public TardisData(UUID id, ResourceKey<Level> exteriorDim, BlockPos exteriorPos,
-                      Direction exteriorFacing, BlockPos interiorPos, Direction interiorFacing,
-                      List<BlockPos> spareDoors) {
-        this(id, null, exteriorDim, exteriorPos, exteriorFacing, interiorPos, interiorFacing,
-                DEFAULT_APPEARANCE, spareDoors);
+    public TardisData(UUID id, ResourceKey<Level> exteriorDim, BlockPos exteriorPos, Direction exteriorFacing, BlockPos interiorPos, Direction interiorFacing, List<BlockPos> spareDoors) {
+        this(id, null, exteriorDim, exteriorPos, exteriorFacing, interiorPos, interiorFacing, DEFAULT_APPEARANCE, spareDoors);
     }
 
-    public TardisData(UUID id, UUID owner, ResourceKey<Level> exteriorDim, BlockPos exteriorPos,
-                      Direction exteriorFacing, BlockPos interiorPos, Direction interiorFacing,
-                      List<BlockPos> spareDoors) {
-        this(id, owner, exteriorDim, exteriorPos, exteriorFacing, interiorPos, interiorFacing,
-                DEFAULT_APPEARANCE, spareDoors);
+    public TardisData(UUID id, UUID owner, ResourceKey<Level> exteriorDim, BlockPos exteriorPos, Direction exteriorFacing, BlockPos interiorPos, Direction interiorFacing, List<BlockPos> spareDoors) {
+        this(id, owner, exteriorDim, exteriorPos, exteriorFacing, interiorPos, interiorFacing, DEFAULT_APPEARANCE, spareDoors);
     }
 
-    public TardisData(UUID id, UUID owner, ResourceKey<Level> exteriorDim, BlockPos exteriorPos,
-                      Direction exteriorFacing, BlockPos interiorPos, Direction interiorFacing,
-                      Identifier appearanceId, List<BlockPos> spareDoors) {
+    public TardisData(UUID id, UUID owner, ResourceKey<Level> exteriorDim, BlockPos exteriorPos, Direction exteriorFacing, BlockPos interiorPos, Direction interiorFacing, Identifier appearanceId, List<BlockPos> spareDoors) {
         this.id = id;
         this.owner = owner;
         this.exteriorDim = exteriorDim;
@@ -94,11 +87,9 @@ public final class TardisData {
     }
 
     // 模块化 CODEC
+
     /** 位置与外观模块。 */
-    public record LocationState(Identifier appearanceId, ResourceKey<Level> exteriorDim,
-                                BlockPos exteriorPos, Direction exteriorFacing,
-                                BlockPos interiorPos, Direction interiorFacing,
-                                List<BlockPos> spareDoors) {
+    public record LocationState(Identifier appearanceId, ResourceKey<Level> exteriorDim, BlockPos exteriorPos, Direction exteriorFacing, BlockPos interiorPos, Direction interiorFacing, List<BlockPos> spareDoors) {
         public static final Codec<LocationState> CODEC = MossLibCodec.of(
                 LocationState::new,
                 MossLibCodec.o("appearance_id", Identifier.CODEC, DEFAULT_APPEARANCE, LocationState::appearanceId),
@@ -112,8 +103,7 @@ public final class TardisData {
     }
 
     /** 飞行状态与控件模块。 */
-    public record FlightState(TardisState state, int stateTicks, ResourceKey<Level> targetDim,
-                              BlockPos targetPos, Map<String, Integer> controlTiers) {
+    public record FlightState(TardisState state, int stateTicks, ResourceKey<Level> targetDim, BlockPos targetPos, Map<String, Integer> controlTiers) {
         public static final Codec<FlightState> CODEC = MossLibCodec.of(
                 (state, ticks, dimOpt, posOpt, tiers) -> new FlightState(
                         state, ticks, dimOpt.orElse(null), posOpt.orElse(null), tiers),
@@ -125,44 +115,26 @@ public final class TardisData {
         );
     }
 
-    public record InteriorState(Identifier interiorId, boolean built, Identifier pendingId,
-                                BlockPos clearMin, BlockPos clearMax) {
-        public static final Codec<InteriorState> CODEC = MossLibCodec.of(
-                (id, built, pendingOpt, minOpt, maxOpt) -> new InteriorState(
-                        id, built, pendingOpt.orElse(null), minOpt.orElse(null), maxOpt.orElse(null)),
-                MossLibCodec.o("id", Identifier.CODEC, DEFAULT_INTERIOR, InteriorState::interiorId),
-                MossLibCodec.o("built", Codec.BOOL, true, InteriorState::built),
-                MossLibCodec.opt("pending_id", Identifier.CODEC, InteriorState::pendingId),
-                MossLibCodec.opt("clear_min", BlockPos.CODEC, InteriorState::clearMin),
-                MossLibCodec.opt("clear_max", BlockPos.CODEC, InteriorState::clearMax)
-        );
-    }
-
     // 视图提取器
+
     public LocationState locationState() {
-        return new LocationState(appearanceId, exteriorDim, exteriorPos, exteriorFacing,
-                interiorPos, interiorFacing, spareDoors);
+        return new LocationState(appearanceId, exteriorDim, exteriorPos, exteriorFacing, interiorPos, interiorFacing, spareDoors);
     }
 
     public FlightState flightState() {
         return new FlightState(state, stateTicks, targetDim, targetPos, controlTiers);
     }
 
-    public InteriorState interiorState() {
-        return new InteriorState(interiorId, interiorBuilt, pendingInteriorId, swapClearMin, swapClearMax);
-    }
-
     // 主 CODEC
+    // ★ 内饰字段扁平存储（interior_* 键），不再嵌套 record：
+    //   消灭「"id" 键与顶层主键碰撞」「嵌套小节整体 decode 失败回落默认」两条暗坑
     public static final Codec<TardisData> CODEC = MossLibCodec.of(
-            (id, ownerOpt, loc, flight, interior) -> {
+            (id, ownerOpt, loc, flight, interiorId, interiorBuilt, pendingOpt, minOpt, maxOpt) -> {
                 TardisData d = new TardisData(
                         id,
                         ownerOpt.orElse(null),
-                        loc.exteriorDim(),
-                        loc.exteriorPos(),
-                        loc.exteriorFacing(),
-                        loc.interiorPos(),
-                        loc.interiorFacing(),
+                        loc.exteriorDim(), loc.exteriorPos(), loc.exteriorFacing(),
+                        loc.interiorPos(), loc.interiorFacing(),
                         loc.appearanceId(),
                         loc.spareDoors()
                 );
@@ -171,22 +143,28 @@ public final class TardisData {
                 d.targetDim = flight.targetDim();
                 d.targetPos = flight.targetPos();
                 d.controlTiers.putAll(flight.controlTiers());
-                d.interiorId = interior.interiorId();
-                d.interiorBuilt = interior.built();
-                d.pendingInteriorId = interior.pendingId();
-                d.swapClearMin = interior.clearMin();
-                d.swapClearMax = interior.clearMax();
+                // ★ 直接从扁平字段来，默认值只作用于各自缺失的字段
+                d.interiorId = interiorId;
+                d.interiorBuilt = interiorBuilt;
+                d.pendingInteriorId = pendingOpt.orElse(null);
+                d.swapClearMin = minOpt.orElse(null);
+                d.swapClearMax = maxOpt.orElse(null);
                 return d;
             },
             MossLibCodec.f("id", UUIDUtil.CODEC, TardisData::id),
             MossLibCodec.opt("owner", UUIDUtil.CODEC, TardisData::owner),
             MossLibCodec.f("location", LocationState.CODEC, TardisData::locationState),
             MossLibCodec.f("flight", FlightState.CODEC, TardisData::flightState),
-            MossLibCodec.o("interior", InteriorState.CODEC,
-                    new InteriorState(DEFAULT_INTERIOR, true, null, null, null), TardisData::interiorState)
+            // ★ 键名全部带 interior_ 前缀，与顶层 "id" 不可能碰撞
+            MossLibCodec.o("interior_id", Identifier.CODEC, DEFAULT_INTERIOR, TardisData::interiorId),
+            MossLibCodec.o("interior_built", Codec.BOOL, true, TardisData::interiorBuilt),
+            MossLibCodec.opt("interior_pending", Identifier.CODEC, TardisData::pendingInteriorId),
+            MossLibCodec.opt("clear_min", BlockPos.CODEC, TardisData::swapClearMin),
+            MossLibCodec.opt("clear_max", BlockPos.CODEC, TardisData::swapClearMax)
     );
 
     // Getter / Setter / 状态系统 / 控件
+
     public UUID id() { return id; }
     public UUID owner() { return owner; }
     public ResourceKey<Level> exteriorDim() { return exteriorDim; }
@@ -196,6 +174,7 @@ public final class TardisData {
     public Direction interiorFacing() { return interiorFacing; }
     public Identifier appearanceId() { return appearanceId; }
     public List<BlockPos> spareDoors() { return List.copyOf(spareDoors); }
+
     public Identifier interiorId() { return interiorId; }
     public boolean interiorBuilt() { return interiorBuilt; }
     public Identifier pendingInteriorId() { return pendingInteriorId; }
@@ -203,10 +182,7 @@ public final class TardisData {
     public BlockPos swapClearMin() { return swapClearMin; }
     public BlockPos swapClearMax() { return swapClearMax; }
     public int interiorSwapDelay() { return interiorSwapDelay; }
-
-    public void setInteriorSwapDelay(int ticks) {
-        this.interiorSwapDelay = Math.max(0, ticks);
-    }
+    public void setInteriorSwapDelay(int ticks) { this.interiorSwapDelay = Math.max(0, ticks); }
 
     public void setExterior(ResourceKey<Level> dim, BlockPos pos, Direction facing) {
         this.exteriorDim = dim;
@@ -227,9 +203,7 @@ public final class TardisData {
         this.interiorId = id == null ? DEFAULT_INTERIOR : id;
     }
 
-    public void setInteriorBuilt(boolean built) {
-        this.interiorBuilt = built;
-    }
+    public void setInteriorBuilt(boolean built) { this.interiorBuilt = built; }
 
     public void beginInteriorChange(Identifier newId, BlockPos clearMin, BlockPos clearMax) {
         this.pendingInteriorId = newId;
@@ -245,53 +219,22 @@ public final class TardisData {
         this.interiorSwapDelay = 0;
     }
 
-    public void addSpareDoor(BlockPos pos) {
-        if (!spareDoors.contains(pos)) spareDoors.add(pos);
-    }
-
-    public boolean removeSpareDoor(BlockPos pos) {
-        return spareDoors.remove(pos);
-    }
-
-    public BlockPos popSpareDoor() {
-        return spareDoors.isEmpty() ? null : spareDoors.remove(0);
-    }
-
-    public void clearSpareDoors() {
-        spareDoors.clear();
-    }
+    public void addSpareDoor(BlockPos pos) { if (!spareDoors.contains(pos)) spareDoors.add(pos); }
+    public boolean removeSpareDoor(BlockPos pos) { return spareDoors.remove(pos); }
+    public BlockPos popSpareDoor() { return spareDoors.isEmpty() ? null : spareDoors.remove(0); }
+    public void clearSpareDoors() { spareDoors.clear(); }
 
     public TardisState state() { return state; }
     public int stateTicks() { return stateTicks; }
     public ResourceKey<Level> targetDim() { return targetDim; }
     public BlockPos targetPos() { return targetPos; }
+    public void setState(TardisState s, int ticks) { this.state = s == null ? TardisState.STANDBY : s; this.stateTicks = ticks; }
+    public void setStateTicks(int ticks) { this.stateTicks = ticks; }
+    public void setDestination(ResourceKey<Level> dim, BlockPos pos) { this.targetDim = dim; this.targetPos = pos; }
+    public void clearDestination() { this.targetDim = null; this.targetPos = null; }
+    public boolean hasDestination() { return targetDim != null && targetPos != null; }
 
-    public void setState(TardisState s, int ticks) {
-        this.state = s == null ? TardisState.STANDBY : s;
-        this.stateTicks = ticks;
-    }
-
-    public void setStateTicks(int ticks) {
-        this.stateTicks = ticks;
-    }
-
-    public void setDestination(ResourceKey<Level> dim, BlockPos pos) {
-        this.targetDim = dim;
-        this.targetPos = pos;
-    }
-
-    public void clearDestination() {
-        this.targetDim = null;
-        this.targetPos = null;
-    }
-
-    public boolean hasDestination() {
-        return targetDim != null && targetPos != null;
-    }
-
-    public Map<String, Integer> controlTiers() {
-        return Map.copyOf(controlTiers);
-    }
+    public Map<String, Integer> controlTiers() { return Map.copyOf(controlTiers); }
 
     public int tier(String typeId) {
         return typeId == null ? 0 : controlTiers.getOrDefault(typeId, 0);
@@ -305,37 +248,16 @@ public final class TardisData {
         controlTiers.put(typeId, Math.max(0, Math.min(value, max)));
     }
 
-    public int throttle() {
-        return tier(ControlTypes.THROTTLE.id());
-    }
-
-    public void setThrottle(int value) {
-        setTier(ControlTypes.THROTTLE.id(), value);
-    }
-
-    public int handbrake() {
-        return tier(ControlTypes.HANDBRAKE.id());
-    }
-
-    public void setHandbrake(int value) {
-        setTier(ControlTypes.HANDBRAKE.id(), value);
-    }
-
-    public boolean parkingBrake() {
-        return tier(ControlTypes.PARKING_BRAKE.id()) > 0;
-    }
-
-    public void setParkingBrake(boolean value) {
-        setTier(ControlTypes.PARKING_BRAKE.id(), value ? 1 : 0);
-    }
-
-    public boolean stabilizer() {
-        return tier(ControlTypes.STABILIZER.id()) > 0;
-    }
+    public int throttle() { return tier(ControlTypes.THROTTLE.id()); }
+    public void setThrottle(int value) { setTier(ControlTypes.THROTTLE.id(), value); }
+    public int handbrake() { return tier(ControlTypes.HANDBRAKE.id()); }
+    public void setHandbrake(int value) { setTier(ControlTypes.HANDBRAKE.id(), value); }
+    public boolean parkingBrake() { return tier(ControlTypes.PARKING_BRAKE.id()) > 0; }
+    public void setParkingBrake(boolean value) { setTier(ControlTypes.PARKING_BRAKE.id(), value ? 1 : 0); }
+    public boolean stabilizer() { return tier(ControlTypes.STABILIZER.id()) > 0; }
 
     public int coordStep() {
-        int tier = Math.max(0, Math.min(tier(ControlTypes.COORD_STEP.id()),
-                IncrementBehavior.STEP_PER_TIER.length - 1));
+        int tier = Math.max(0, Math.min(tier(ControlTypes.COORD_STEP.id()), IncrementBehavior.STEP_PER_TIER.length - 1));
         return IncrementBehavior.STEP_PER_TIER[tier];
     }
 }

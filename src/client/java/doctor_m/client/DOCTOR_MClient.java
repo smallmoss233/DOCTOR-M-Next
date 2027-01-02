@@ -4,6 +4,7 @@ import com.mojang.blaze3d.platform.InputConstants;
 import doctor_m.client.gui.pip.GuiBedrockModelRenderer;
 import doctor_m.client.network.DMClientNetwork;
 import doctor_m.client.tardis.RwfLoopSound;
+import doctor_m.client.tardis.TardisStatusClientState;
 import doctor_m.client.tardis.console.ConsoleWarmup;
 import doctor_m.client.tardis.render.FallingTardisExteriorRenderer;
 import doctor_m.client.tardis.stp.StpClientState;
@@ -15,6 +16,7 @@ import doctor_m.client.tardis.portal.PortalViewManager;
 import doctor_m.client.tardis.render.ConsoleControlRenderer;
 import doctor_m.client.tardis.render.TardisConsoleRenderer;
 import doctor_m.client.tardis.render.TardisDoorRenderer;
+import doctor_m.network.DMNetwork;
 import doctor_m.register.DMBlockEntities;
 import doctor_m.register.DMEntityTypes;
 import doctor_m.tardis.entities.FallingTardisExteriorEntity;
@@ -99,6 +101,8 @@ public class DOCTOR_MClient implements ClientModInitializer {
                 StpConfig.warn("shadow ticker crashed: {}", t.toString());
             }
         });
+
+        ClientHandlers.handle(DMNetwork.SYNC_TARDIS_STATUS, TardisStatusClientState::update);
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> StpClientState.tick());
 

@@ -4,6 +4,7 @@ import doctor_m.command.TardisCommand;
 import doctor_m.network.DMNetwork;
 import doctor_m.register.*;
 import doctor_m.tardis.TardisManager;
+import doctor_m.tardis.data.TardisStatusBroadcaster;
 import doctor_m.tardis.dimension.TardisDimensions;
 import doctor_m.tardis.interior.TardisInteriorManager;
 import doctor_m.tardis.stp.*;
@@ -23,6 +24,8 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import static doctor_m.network.DMNetwork.WATCH_TARDIS_STATUS;
 
 public class DOCTOR_M implements ModInitializer {
 
@@ -79,6 +82,8 @@ public class DOCTOR_M implements ModInitializer {
                     StpManager.sendChunk(server, player, level, new ChunkPos(payload.chunkX(), payload.chunkZ()));
                 })
         );
+
+        ServerTickEvents.END_SERVER_TICK.register(TardisStatusBroadcaster::tick);
 
         LOGGER.info("DOCTOR M initialized.");
     }
